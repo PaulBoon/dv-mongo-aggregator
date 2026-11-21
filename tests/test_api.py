@@ -273,3 +273,31 @@ def test_table_export_honours_filters(client):
         json={"columns": [col("language")], "filters": [{**col("language"), "values": ["Dutch"]}]},
     )
     assert r.text.splitlines() == ["id,language", "pid:0,English; Dutch", "pid:2,Dutch"]
+
+
+def test_status_connected(client):
+    data = client.get("/api/status").json()
+    assert data["connected"] is True
+    assert data["database"] == "dvagg_test"
+    assert data["collection"] == "docs"
+    assert data["uri"].startswith("mongodb://")
+
+
+def test_status_reports_connection_failure(client):
+    unreachable = MongoClient("mongodb://127.0.0.1:1", serverSelectionTimeoutMS=200)
+    previous = app.dependency_overrides[get_collection]
+    app.dependency_overrides[get_collection] = lambda: unreachable["x"]["y"]
+    try:
+        data = client.get("/api/status").json()
+    finally:
+        app.dependency_overrides[get_collection] = previous
+    assert data["connected"] is False
+    assert data["error"]
+    assert (data["database"], data["collection"]) == ("x", "y")
+
+
+def test_status_masks_credentials():
+    from dvagg.api import _mask_credentials
+
+    assert _mask_credentials("mongodb://user:secret@host:27017/db") == "mongodb://***@host:27017/db"
+    assert _mask_credentials("mongodb://localhost:27017") == "mongodb://localhost:27017"

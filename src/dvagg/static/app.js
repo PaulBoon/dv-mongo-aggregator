@@ -327,6 +327,33 @@ document.getElementById("export").addEventListener("click", exportTable);
 aggMore.addEventListener("click", () => loadTable(false));
 separator.addEventListener("input", scheduleReload);
 
-loadTree().catch((e) => {
-  tree.replaceChildren(el("p", { className: "error", textContent: e.message }));
-});
+let treeLoaded = false;
+
+function loadTreeOnce() {
+  return loadTree()
+    .then(() => { treeLoaded = true; })
+    .catch((e) => {
+      tree.replaceChildren(el("p", { className: "error", textContent: e.message }));
+    });
+}
+
+const conn = document.getElementById("conn");
+
+async function checkConnection() {
+  let s;
+  try {
+    s = await api("/api/status");
+  } catch (e) {
+    s = { connected: false, error: `Cannot reach the server: ${e.message}`, uri: "", database: "", collection: "" };
+  }
+  const target = `${s.uri} · ${s.database}.${s.collection}`;
+  conn.classList.toggle("ok", s.connected);
+  conn.classList.toggle("fail", !s.connected);
+  conn.textContent = s.connected ? `MongoDB: ${target}` : `MongoDB connection failed: ${s.uri} — ${s.error}`;
+  conn.title = s.connected ? `Connected to ${target}` : s.error;
+  if (s.connected && !treeLoaded) loadTreeOnce();
+}
+
+loadTreeOnce();
+checkConnection();
+setInterval(checkConnection, 15000);

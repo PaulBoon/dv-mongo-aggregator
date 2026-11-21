@@ -7,6 +7,11 @@ See [DESIGN.md](DESIGN.md) for the architecture.
 
 ## Features
 
+**Connection status**
+
+- The page header shows the MongoDB connection (URI with any credentials masked, plus `database.collection`) with a green dot, just before the total number of datasets.
+- If MongoDB cannot be reached, the header turns red and shows the error instead. The status is re-checked every 15 seconds, and the tree loads automatically once the connection is back.
+
 **Explore**
 
 - **Tree:** metadata blocks are listed with dataset counts. Fields load on demand when you expand a block, and compound fields such as `author` expand into their children.
@@ -18,9 +23,9 @@ See [DESIGN.md](DESIGN.md) for the architecture.
 
 - Switch to the **Aggregate** tab and tick fields in the tree (or click their rows) to add columns. Columns can be reordered (◂ ▸) and removed (✕).
 - The result is **one row per dataset**: the persistent ID plus one column per selected field. The first 10 rows are shown, with "Show 10 more" for further pages.
-- Multi-valued fields (arrays, or a child of a repeated compound such as `author › authorName`) are flattened into a single cell, joined with a configurable separator (default `; `).
+- Multi-valued fields (arrays, or a child of a repeated compound such as `author › authorName`) are flattened into a single cell, joined with a configurable "array element separator" (default `; `).
 - **Filters:** the "filter" button next to a field in the tree restricts the table to datasets that have a value for that field. Leave the values box empty for "has any value", or enter accepted values (one per line) to require at least one of them. Several filters must all match, and a filtered field does not need to be a column. The status line shows how many datasets match.
-- **Export CSV** downloads all rows. Cells starting with `=`, `+`, `-` or `@` are prefixed with `'` so spreadsheets don't evaluate them.
+- **Export CSV** downloads all rows. Cells that look like formulas (starting with `=`, `+`, `-` or `@`) are prefixed with `'` so spreadsheets don't evaluate them; plain numbers such as `-5` are left as they are.
 
 Verified against the real database (9,578 datasets): block and `language` counts match the Compass examples below (English 931, Dutch 556, German 14), with responses under 0.2 s.
 
@@ -48,7 +53,7 @@ Settings (environment variables; defaults are the values listed below):
 - Tests create a temporary `dvagg_test` database on the local MongoDB and drop it afterwards; they skip if MongoDB is not running.
 - Only `metadataBlocks` are explored; the `files` section is not covered yet.
 - Flattening is per column, so columns from the same compound (for example `authorName` and `authorAffiliation`) are not row-aligned: an author without an affiliation leaves a gap in the joined list.
-- Both CSV exports neutralise spreadsheet formulas, so a value such as `-5` is exported as `'-5`.
+- Both CSV exports neutralise spreadsheet formulas. Text that merely starts with `-` or `+` but is not a plain number (for example `-abc`) also gets the `'` prefix.
 
 ## How the aggregate table is built
 
@@ -56,12 +61,13 @@ Settings (environment variables; defaults are the values listed below):
 2. **Validate:** each path (column or filter) is looked up in the data first. Unknown fields return 404, compound fields without a child return 400, and duplicates, empty filter values or too many columns (20), filters (10) or filter values (100) return 422. Names and filter values are only ever used as literal strings in the query, never as operators.
 3. **Filter:** a dataset has a value for a field when the field's values contain something other than null or an empty string. With listed values, the dataset's values (compared as text, case-sensitive, exact) must contain at least one of them. All filters are combined with AND.
 4. **Query:** matching datasets are sorted by `_id` (so paging is stable), the requested page is cut out, and only then are the columns computed. For each dataset a column becomes a list of values: a single value is wrapped in a list, a missing field gives an empty list, and a child of a compound collects that child from every compound object.
-5. **Flatten:** the values of each column are joined with the separator (`; ` by default) into one cell. Empty or missing values give an empty cell, and booleans are written as `true`/`false`.
+5. **Flatten:** the values of each column are joined with the array element separator (`; ` by default) into one cell. Empty or missing values give an empty cell, and booleans are written as `true`/`false`.
 6. **Identify:** the first column is the dataset's persistent ID (`datasetVersion.datasetPersistentId`, falling back to `persistentUrl`).
-7. **Export:** the same query, including the filters, runs without paging and is streamed as CSV. Cells starting with `=`, `+`, `-` or `@` get a `'` prefix.
+7. **Export:** the same query, including the filters, runs without paging and is streamed as CSV. Cells that look like formulas (starting with `=`, `+`, `-` or `@`, but not plain numbers) get a `'` prefix.
 
 | Method | Path | Purpose |
 |---|---|---|
+| GET | `/api/status` | MongoDB connection: `{uri, database, collection, connected, error?}` |
 | GET | `/api/blocks` | blocks with dataset counts |
 | GET | `/api/fields?block=…[&parent=…]` | fields of a block, or children of a compound |
 | GET | `/api/facet?block=…&field=…[&child=…&limit=&offset=&mode=]` | values and counts plus totals |

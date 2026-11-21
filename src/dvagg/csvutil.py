@@ -1,14 +1,21 @@
 import csv
 import io
+import re
 from collections.abc import Iterable, Iterator
 from typing import Any
 
 # Cells starting with these are interpreted as formulas by spreadsheet apps.
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+# Plain signed numbers are not formulas and must stay untouched (e.g. -5, -0.25).
+_NUMBER = re.compile(r"[+-]?(\d+([.,]\d+)?|[.,]\d+)([eE][+-]?\d+)?")
 
 
 def safe_cell(value: Any) -> Any:
-    if isinstance(value, str) and value.startswith(_FORMULA_PREFIXES):
+    if (
+        isinstance(value, str)
+        and value.startswith(_FORMULA_PREFIXES)
+        and not _NUMBER.fullmatch(value)
+    ):
         return "'" + value
     return value
 

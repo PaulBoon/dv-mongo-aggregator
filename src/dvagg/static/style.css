@@ -2,7 +2,7 @@
 * { box-sizing: border-box; }
 body { margin:0; font:14px/1.4 system-ui, sans-serif; color:var(--fg); }
 header { display:flex; align-items:baseline; gap:1rem; padding:.6rem 1rem; border-bottom:1px solid var(--line); }
-h1 { font-size:1.1rem; margin:0; }
+h1 { font-size:1.1rem; margin:0; white-space:nowrap; }
 main { display:grid; grid-template-columns:minmax(260px, 30%) 1fr; height:calc(100vh - 45px); }
 #tree { overflow:auto; padding:.5rem; border-right:1px solid var(--line); }
 #detail { overflow:auto; padding:1rem 1.5rem; }
@@ -31,7 +31,12 @@ td.v span { position:relative; }
 [hidden] { display:none !important; }
 #tabs { display:flex; gap:.3rem; }
 #tabs button.active { background:var(--bar); border-color:var(--accent); }
-#total { margin-left:auto; color:var(--muted); }
+#total { color:var(--muted); white-space:nowrap; flex:none; }
+.conn { margin-left:auto; flex:0 1 auto; min-width:0; font-size:.85em; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.conn::before { content:""; display:inline-block; width:.6em; height:.6em; margin-right:.4rem; border-radius:50%; background:#bbb; }
+.conn.ok::before { background:#2e9d4f; }
+.conn.fail { color:#b00020; font-weight:600; }
+.conn.fail::before { background:#b00020; }
 #aggregate { overflow:auto; padding:1rem 1.5rem; }
 #detail, #aggregate { min-width:0; }
 .pick { display:none; flex:none; margin:0; }

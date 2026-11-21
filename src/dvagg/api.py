@@ -1,3 +1,4 @@
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Annotated, Literal
@@ -7,6 +8,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
 from pymongo.collection import Collection
+from pymongo.errors import PyMongoError
 
 from . import pipelines
 from .config import settings
@@ -40,6 +42,26 @@ def _require_leaf(
     if meta[0].get("typeClass") == "compound":
         raise HTTPException(400, "Compound field has no values; select one of its children")
     return meta[0]
+
+
+def _mask_credentials(uri: str) -> str:
+    return re.sub(r"//[^/@]*@", "//***@", uri)
+
+
+@app.get("/api/status")
+def get_status(coll: Coll):
+    info = {
+        "uri": _mask_credentials(settings.mongo_uri),
+        "database": coll.database.name,
+        "collection": coll.name,
+    }
+    try:
+        coll.database.command("ping")
+    except PyMongoError as e:
+        # Drop pymongo's long timeout/topology dump, keep the cause.
+        reason = re.split(r" \(configured timeouts|, Timeout:", str(e))[0]
+        return {**info, "connected": False, "error": f"{type(e).__name__}: {reason}"[:300]}
+    return {**info, "connected": True}
 
 
 @app.get("/api/blocks")
