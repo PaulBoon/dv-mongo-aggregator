@@ -183,6 +183,81 @@ def facet(
     ]
 
 
+def _array_or_empty(expr: Any) -> dict[str, Any]:
+    """Single value -> [value]; array -> itself; missing/null -> []."""
+    return {
+        "$let": {
+            "vars": {"v": {"$ifNull": [expr, []]}},
+            "in": {"$cond": [{"$isArray": "$$v"}, "$$v", ["$$v"]]},
+        }
+    }
+
+
+def _value_of(obj: Any) -> dict[str, Any]:
+    return {"$getField": {"field": "value", "input": obj}}
+
+
+def _column_values(block: str, field: str, child: str | None) -> dict[str, Any]:
+    """Expression yielding all values of a column of one dataset as an array."""
+    match = {
+        "$first": {
+            "$filter": {
+                "input": {"$ifNull": [_block_fields(block), []]},
+                "as": "f",
+                "cond": {"$eq": ["$$f.typeName", {"$literal": field}]},
+            }
+        }
+    }
+    values = _array_or_empty(_value_of(match))
+    if child is None:
+        return values
+    objects = {
+        "$filter": {
+            "input": values,
+            "as": "o",
+            "cond": {"$eq": [{"$type": "$$o"}, "object"]},
+        }
+    }
+    per_object = {
+        "$map": {
+            "input": objects,
+            "as": "o",
+            "in": _array_or_empty(
+                _value_of({"$getField": {"field": {"$literal": child}, "input": "$$o"}})
+            ),
+        }
+    }
+    return {
+        "$reduce": {
+            "input": per_object,
+            "initialValue": [],
+            "in": {"$concatArrays": ["$$value", "$$this"]},
+        }
+    }
+
+
+def table(
+    columns: list[tuple[str, str, str | None]],
+    *,
+    offset: int = 0,
+    limit: int | None = None,
+) -> Pipeline:
+    """One document per dataset: ``id`` plus ``c0..cN`` arrays of column values."""
+    project: dict[str, Any] = {
+        "_id": 0,
+        "id": {"$ifNull": ["$datasetVersion.datasetPersistentId", "$persistentUrl"]},
+    }
+    for i, (block, field, child) in enumerate(columns):
+        project[f"c{i}"] = _column_values(block, field, child)
+    # Sort and page before projecting so only the returned page is computed.
+    stages: Pipeline = [{"$sort": {"_id": 1}}]
+    if offset:
+        stages.append({"$skip": offset})
+    if limit is not None:
+        stages.append({"$limit": limit})
+    return [*stages, {"$project": project}]
+
+
 def facet_all(
     block: str, field: str, child: str | None = None, *, by_dataset: bool = True
 ) -> Pipeline:

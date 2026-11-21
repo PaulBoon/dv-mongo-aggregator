@@ -1,5 +1,3 @@
-import csv
-import io
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Annotated, Literal
@@ -7,13 +5,16 @@ from typing import Annotated, Literal
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, model_validator
 from pymongo.collection import Collection
 
 from . import pipelines
 from .config import settings
+from .csvutil import format_value, safe_filename, stream_csv
 from .db import get_collection
 
 STATIC_DIR = Path(__file__).parent / "static"
+MAX_COLUMNS = 20
 
 app = FastAPI(title="dv-mongo-aggregator")
 
@@ -98,26 +99,98 @@ def export_facet(
     _require_leaf(coll, block, field, child)
     pipeline = pipelines.facet_all(block, field, child, by_dataset=mode == "datasets")
 
-    def rows() -> Iterator[str]:
-        buf = io.StringIO()
-        writer = csv.writer(buf)
-        writer.writerow(["value", "count"])
-        yield buf.getvalue()
+    def rows() -> Iterator[list]:
+        yield ["value", "count"]
         cursor = coll.aggregate(
             pipeline, allowDiskUse=True, maxTimeMS=settings.max_time_ms
         )
         for doc in cursor:
-            buf.seek(0)
-            buf.truncate()
-            writer.writerow([doc["_id"], doc["count"]])
-            yield buf.getvalue()
+            yield [doc["_id"], doc["count"]]
 
-    name = "-".join([block, field, *([child] if child else [])])
-    safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in name)
+    safe = safe_filename("-".join([block, field, *([child] if child else [])]))
     return StreamingResponse(
-        rows(),
+        stream_csv(rows()),
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="facet-{safe}.csv"'},
+    )
+
+
+class Column(BaseModel):
+    block: str = Field(min_length=1, max_length=200)
+    field: str = Field(min_length=1, max_length=200)
+    child: str | None = Field(default=None, min_length=1, max_length=200)
+
+    @property
+    def key(self) -> tuple[str, str, str | None]:
+        return (self.block, self.field, self.child)
+
+
+class TableRequest(BaseModel):
+    columns: list[Column] = Field(min_length=1, max_length=MAX_COLUMNS)
+    separator: str = Field(default="; ", max_length=20)
+
+    @model_validator(mode="after")
+    def _unique_columns(self):
+        keys = [c.key for c in self.columns]
+        if len(set(keys)) != len(keys):
+            raise ValueError("Duplicate columns")
+        return self
+
+
+class PreviewRequest(TableRequest):
+    limit: int = Field(default=10, ge=1, le=1000)
+    offset: int = Field(default=0, ge=0)
+
+
+def _headers(columns: list[Column]) -> list[str]:
+    """``field`` / ``field.child``; block-qualified only where that would clash."""
+    short = [".".join(p for p in (c.field, c.child) if p) for c in columns]
+    return [
+        f"{c.block}.{s}" if short.count(s) > 1 else s for c, s in zip(columns, short)
+    ]
+
+
+def _table_rows(
+    coll: Collection, req: TableRequest, *, offset: int = 0, limit: int | None = None
+) -> Iterator[list[str]]:
+    pipeline = pipelines.table([c.key for c in req.columns], offset=offset, limit=limit)
+    cursor = coll.aggregate(pipeline, allowDiskUse=True, maxTimeMS=settings.max_time_ms)
+    for doc in cursor:
+        yield [doc.get("id") or ""] + [
+            req.separator.join(format_value(v) for v in doc[f"c{i}"] if v is not None)
+            for i in range(len(req.columns))
+        ]
+
+
+def _validate_columns(coll: Collection, columns: list[Column]) -> None:
+    for c in columns:
+        _require_leaf(coll, c.block, c.field, c.child)
+
+
+@app.post("/api/table")
+def table_preview(coll: Coll, req: PreviewRequest):
+    _validate_columns(coll, req.columns)
+    rows = list(_table_rows(coll, req, offset=req.offset, limit=req.limit))
+    return {
+        "columns": ["id", *_headers(req.columns)],
+        "rows": rows,
+        "offset": req.offset,
+        "totalDatasets": coll.estimated_document_count(),
+    }
+
+
+@app.post("/api/table/export")
+def table_export(coll: Coll, req: TableRequest):
+    _validate_columns(coll, req.columns)
+
+    def rows() -> Iterator[list[str]]:
+        yield ["id", *_headers(req.columns)]
+        yield from _table_rows(coll, req)
+
+    return StreamingResponse(
+        stream_csv(rows()),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="datasets.csv"'},
     )
 
 

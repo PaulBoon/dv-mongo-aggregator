@@ -2,15 +2,24 @@
 
 A local web UI for exploring the Dataverse dataset metadata stored in MongoDB.
 
-**Status:** the explore phase is implemented; the aggregation phase is not built yet.
+**Status:** both phases are implemented (explore and aggregate).
 See [DESIGN.md](DESIGN.md) for the architecture.
 
 ## Features
+
+**Explore**
 
 - **Tree:** metadata blocks are listed with dataset counts. Fields load on demand when you expand a block, and compound fields such as `author` expand into their children.
 - **Facets:** selecting a field shows its distinct values and counts, top 10 first, with "Show 10 more" and "Show all". The header shows the number of distinct values and how many datasets have or lack the field.
 - **Counting:** a dropdown switches between counting datasets (default, like search facets) and counting every occurrence. Single and array values, and single-object and array compounds, are handled alike.
 - **Export CSV:** downloads the full facet for a field (`value,count`), highest count first.
+
+**Aggregate**
+
+- Switch to the **Aggregate** tab and tick fields in the tree (or click their rows) to add columns. Columns can be reordered (◂ ▸) and removed (✕).
+- The result is **one row per dataset**: the persistent ID plus one column per selected field. The first 10 rows are shown, with "Show 10 more" for further pages.
+- Multi-valued fields (arrays, or a child of a repeated compound such as `author › authorName`) are flattened into a single cell, joined with a configurable separator (default `; `).
+- **Export CSV** downloads all rows. Cells starting with `=`, `+`, `-` or `@` are prefixed with `'` so spreadsheets don't evaluate them.
 
 Verified against the real database (9,578 datasets): block and `language` counts match the Compass examples below (English 931, Dutch 556, German 14), with responses under 0.2 s.
 
@@ -37,11 +46,36 @@ Settings (environment variables; defaults are the values listed below):
 - Selecting a compound field itself returns an error asking for one of its children.
 - Tests create a temporary `dvagg_test` database on the local MongoDB and drop it afterwards; they skip if MongoDB is not running.
 - Only `metadataBlocks` are explored; the `files` section is not covered yet.
-- The facet CSV contains raw values, so a value starting with `=` would be treated as a formula when opened in a spreadsheet. Protection is planned for phase 2.
+- Flattening is per column, so columns from the same compound (for example `authorName` and `authorAffiliation`) are not row-aligned: an author without an affiliation leaves a gap in the joined list.
+- Both CSV exports neutralise spreadsheet formulas, so a value such as `-5` is exported as `'-5`.
+
+## How the aggregate table is built
+
+1. **Select:** every column is a field path `block › field` or `block › field › child` (for example `citation › author › authorName`). The browser sends these as `{block, field, child?}`.
+2. **Validate:** each path is looked up in the data first. Unknown fields return 404, compound fields without a child return 400, and duplicate columns or more than 20 columns return 422. Names are only ever used as literal strings in the query, never as operators.
+3. **Query:** the datasets are sorted by `_id` (so paging is stable), the requested page is cut out, and only then are the columns computed. For each dataset a column becomes a list of values: a single value is wrapped in a list, a missing field gives an empty list, and a child of a compound collects that child from every compound object.
+4. **Flatten:** the values of each column are joined with the separator (`; ` by default) into one cell. Empty or missing values give an empty cell, and booleans are written as `true`/`false`.
+5. **Identify:** the first column is the dataset's persistent ID (`datasetVersion.datasetPersistentId`, falling back to `persistentUrl`).
+6. **Export:** the same query runs without paging and is streamed as CSV. Cells starting with `=`, `+`, `-` or `@` get a `'` prefix.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/blocks` | blocks with dataset counts |
+| GET | `/api/fields?block=…[&parent=…]` | fields of a block, or children of a compound |
+| GET | `/api/facet?block=…&field=…[&child=…&limit=&offset=&mode=]` | values and counts plus totals |
+| GET | `/api/facet/export?block=…&field=…[&child=…&mode=]` | full facet as CSV |
+| POST | `/api/table` | preview rows: `{columns, separator, limit, offset}` |
+| POST | `/api/table/export` | all rows as CSV: `{columns, separator}` |
 
 ## Code layout
 
-Code is in [src/dvagg/](src/dvagg), with the query builders in [pipelines.py](src/dvagg/pipelines.py) and the routes in [api.py](src/dvagg/api.py).
+Code is in [src/dvagg/](src/dvagg):
+
+- [pipelines.py](src/dvagg/pipelines.py): MongoDB aggregation pipeline builders
+- [api.py](src/dvagg/api.py): the routes and request validation
+- [csvutil.py](src/dvagg/csvutil.py): CSV streaming and formula protection
+- [static/](src/dvagg/static): the browser UI (plain HTML, CSS and JavaScript)
+- [tests/](tests): API tests against a temporary MongoDB database
 
 
 ---

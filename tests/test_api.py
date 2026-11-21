@@ -48,7 +48,7 @@ DOCS = [
             cv("language", ["English", "Dutch"]),
             compound("author", [author("A", "UvA"), author("B", "UvA")]),
         ],
-        geospatial=[prim("country", "NL")],
+        geospatial=[prim("country", "NL"), prim("title", "geo title")],
     ),
     doc([cv("language", ["English"]), compound("author", [author("C")])]),
     doc([cv("language", "Dutch"), prim("title", "=SUM(1)")]),
@@ -65,7 +65,7 @@ def client():
         pytest.skip("MongoDB not available on localhost")
     coll = mongo["dvagg_test"]["docs"]
     coll.drop()
-    coll.insert_many([dict(d) for d in DOCS])
+    coll.insert_many([{**d, "persistentUrl": f"pid:{i}"} for i, d in enumerate(DOCS)])
     app.dependency_overrides[get_collection] = lambda: coll
     yield TestClient(app)
     app.dependency_overrides.clear()
@@ -136,6 +136,68 @@ def test_names_are_not_interpreted_as_operators(client):
 def test_export_csv(client):
     r = client.get("/api/facet/export", params={"block": "citation", "field": "title"})
     assert r.headers["content-type"].startswith("text/csv")
-    assert r.text.splitlines() == ["value,count", "=SUM(1),1"]
+    assert r.text.splitlines() == ["value,count", "'=SUM(1),1"]
     r = client.get("/api/facet/export", params={"block": "citation", "field": "language"})
     assert r.text.splitlines() == ["value,count", "Dutch,2", "English,2"]
+
+
+def col(field, child=None, block="citation"):
+    return {"block": block, "field": field, **({"child": child} if child else {})}
+
+
+def test_table_one_row_per_dataset_with_flattened_values(client):
+    r = client.post(
+        "/api/table",
+        json={"columns": [col("language"), col("author", "authorName"), col("country", block="geospatial")]},
+    )
+    assert r.status_code == 200
+    data = r.json()
+    assert data["columns"] == ["id", "language", "author.authorName", "country"]
+    assert data["totalDatasets"] == 4
+    assert data["rows"] == [
+        ["pid:0", "English; Dutch", "A; B", "NL"],
+        ["pid:1", "English", "C", ""],
+        ["pid:2", "Dutch", "", ""],
+        ["pid:3", "", "", ""],
+    ]
+
+
+def test_table_separator_and_paging(client):
+    body = {"columns": [col("language")], "separator": "|", "limit": 1}
+    first = client.post("/api/table", json=body).json()
+    second = client.post("/api/table", json={**body, "offset": 1}).json()
+    assert first["rows"] == [["pid:0", "English|Dutch"]]
+    assert second["rows"] == [["pid:1", "English"]]
+
+
+def test_table_headers_are_block_qualified_only_on_clash(client):
+    data = client.post(
+        "/api/table",
+        json={"columns": [col("title"), col("title", block="geospatial"), col("language")]},
+    ).json()
+    assert data["columns"] == ["id", "citation.title", "geospatial.title", "language"]
+
+
+def test_table_validation(client):
+    post = lambda cols: client.post("/api/table", json={"columns": cols})  # noqa: E731
+    assert post([col("nope")]).status_code == 404
+    assert post([col("author")]).status_code == 400
+    assert post([col("language"), col("language")]).status_code == 422
+    assert post([]).status_code == 422
+    assert post([col("language", block="$citation")]).status_code == 404
+
+
+def test_table_export_csv(client):
+    r = client.post(
+        "/api/table/export",
+        json={"columns": [col("title"), col("language")], "separator": ", "},
+    )
+    assert r.headers["content-type"].startswith("text/csv")
+    assert 'filename="datasets.csv"' in r.headers["content-disposition"]
+    assert r.text.splitlines() == [
+        "id,title,language",
+        "pid:0,,\"English, Dutch\"",
+        "pid:1,,English",
+        "pid:2,'=SUM(1),Dutch",
+        "pid:3,,",
+    ]

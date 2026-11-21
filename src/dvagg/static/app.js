@@ -6,6 +6,9 @@ const detail = document.getElementById("detail");
 const fmt = new Intl.NumberFormat();
 let selectedNode = null;
 let mode = "datasets";
+let view = "explore";
+const columns = []; // [{block, field, child}] in display order
+const checkboxes = new Map(); // column key -> tree checkbox
 
 function el(tag, props = {}, ...kids) {
   const e = Object.assign(document.createElement(tag), props);
@@ -24,11 +27,25 @@ async function api(path, params = {}) {
   return res.json();
 }
 
+function colKey({ block, field, child }) {
+  return JSON.stringify([block, field, child ?? null]);
+}
+
 // A node is a block, a field or a compound child. `path` = {block, field, child}.
 function makeNode(label, count, info, path, loadChildren) {
   const expandable = typeof loadChildren === "function";
   const twisty = el("span", { className: "twisty", textContent: expandable ? "▸" : "" });
-  const row = el("div", { className: "node" }, twisty, el("span", { textContent: label }));
+  const row = el("div", { className: "node" }, twisty);
+  let pick = null;
+  if (path && !expandable) {
+    pick = el("input", { type: "checkbox", className: "pick", title: "Add as column" });
+    pick.checked = columns.some((c) => colKey(c) === colKey(path));
+    checkboxes.set(colKey(path), pick);
+    pick.addEventListener("click", (e) => e.stopPropagation());
+    pick.addEventListener("change", () => setColumn(path, pick.checked));
+    row.append(pick);
+  }
+  row.append(el("span", { textContent: label }));
   if (info) row.append(el("span", { className: "type", textContent: info }));
   row.append(el("span", { className: "count", textContent: fmt.format(count) }));
   const li = el("li", {}, row);
@@ -48,6 +65,9 @@ function makeNode(label, count, info, path, loadChildren) {
         }
       }
       twisty.textContent = kids.hidden ? "▸" : "▾";
+    } else if (view === "aggregate") {
+      pick.checked = !pick.checked;
+      setColumn(path, pick.checked);
     } else {
       selectedNode?.classList.remove("selected");
       selectedNode = row;
@@ -133,6 +153,128 @@ async function showFacet(path) {
   all.addEventListener("click", () => load(10000));
   await load(PAGE);
 }
+
+// ---- Aggregate view: one row per dataset, chosen fields as columns ----
+const chips = document.getElementById("chips");
+const aggMsg = document.getElementById("agg-msg");
+const aggStats = document.getElementById("agg-stats");
+const aggTable = document.getElementById("agg-table");
+const aggMore = document.getElementById("agg-more");
+const separator = document.getElementById("separator");
+let aggLoaded = 0;
+let aggRequest = 0;
+let aggTimer = null;
+
+function setColumn(path, on) {
+  const key = colKey(path);
+  const i = columns.findIndex((c) => colKey(c) === key);
+  if (on && i < 0) columns.push({ block: path.block, field: path.field, child: path.child ?? null });
+  if (!on && i >= 0) columns.splice(i, 1);
+  const box = checkboxes.get(key);
+  if (box) box.checked = on;
+  columnsChanged();
+}
+
+function moveColumn(i, delta) {
+  [columns[i], columns[i + delta]] = [columns[i + delta], columns[i]];
+  columnsChanged();
+}
+
+function renderChips() {
+  chips.replaceChildren(...columns.map((c, i) => {
+    const btn = (text, title, fn, disabled = false) =>
+      el("button", { textContent: text, title, disabled, onclick: fn });
+    return el("li", {},
+      el("span", { textContent: [c.block, c.field, c.child].filter(Boolean).join(" › ") }),
+      btn("◂", "Move left", () => moveColumn(i, -1), i === 0),
+      btn("▸", "Move right", () => moveColumn(i, 1), i === columns.length - 1),
+      btn("✕", "Remove", () => setColumn(c, false)));
+  }));
+  document.getElementById("col-count").textContent = columns.length ? `(${columns.length})` : "";
+}
+
+function columnsChanged() {
+  renderChips();
+  loadTable(true);
+}
+
+const tableBody = () => ({ columns, separator: separator.value });
+
+async function postJson(path, body) {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    const reason = err.detail;
+    throw new Error(typeof reason === "string" ? reason : res.statusText);
+  }
+  return res;
+}
+
+async function loadTable(reset) {
+  const request = ++aggRequest;
+  aggMsg.textContent = "";
+  if (reset) aggLoaded = 0;
+  if (!columns.length) {
+    aggTable.replaceChildren();
+    aggStats.textContent = "";
+    aggMore.hidden = true;
+    return;
+  }
+  try {
+    const res = await postJson("/api/table", { ...tableBody(), limit: PAGE, offset: aggLoaded });
+    const data = await res.json();
+    if (request !== aggRequest) return; // superseded by a newer selection
+    const rows = data.rows.map((r) => el("tr", {}, ...r.map((v) => el("td", { textContent: v }))));
+    if (reset) {
+      aggTable.replaceChildren(el("table", {},
+        el("thead", {}, el("tr", {}, ...data.columns.map((c) => el("th", { textContent: c })))),
+        el("tbody", {}, ...rows)));
+    } else {
+      aggTable.querySelector("tbody").append(...rows);
+    }
+    aggLoaded += data.rows.length;
+    aggStats.textContent =
+      `Showing ${fmt.format(aggLoaded)} of ${fmt.format(data.totalDatasets)} datasets · ${columns.length} column${columns.length === 1 ? "" : "s"}`;
+    aggMore.hidden = aggLoaded >= data.totalDatasets;
+  } catch (e) {
+    if (request === aggRequest) aggMsg.textContent = e.message;
+  }
+}
+
+async function exportTable() {
+  if (!columns.length) return;
+  aggMsg.textContent = "";
+  try {
+    const blob = await (await postJson("/api/table/export", tableBody())).blob();
+    const a = el("a", { href: URL.createObjectURL(blob), download: "datasets.csv" });
+    a.click();
+    URL.revokeObjectURL(a.href);
+  } catch (e) {
+    aggMsg.textContent = e.message;
+  }
+}
+
+function setView(next) {
+  view = next;
+  document.body.classList.toggle("aggregate", next === "aggregate");
+  document.getElementById("tab-explore").classList.toggle("active", next === "explore");
+  document.getElementById("tab-aggregate").classList.toggle("active", next === "aggregate");
+  detail.hidden = next !== "explore";
+  document.getElementById("aggregate").hidden = next !== "aggregate";
+}
+
+document.getElementById("tab-explore").addEventListener("click", () => setView("explore"));
+document.getElementById("tab-aggregate").addEventListener("click", () => setView("aggregate"));
+document.getElementById("export").addEventListener("click", exportTable);
+aggMore.addEventListener("click", () => loadTable(false));
+separator.addEventListener("input", () => {
+  clearTimeout(aggTimer);
+  aggTimer = setTimeout(() => loadTable(true), 300);
+});
 
 loadTree().catch((e) => {
   tree.replaceChildren(el("p", { className: "error", textContent: e.message }));

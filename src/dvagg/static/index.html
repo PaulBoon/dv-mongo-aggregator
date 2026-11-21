@@ -9,11 +9,28 @@
 <body>
 <header>
   <h1>Dataverse metadata explorer</h1>
+  <nav id="tabs">
+    <button id="tab-explore" class="active">Explore</button>
+    <button id="tab-aggregate">Aggregate <span id="col-count"></span></button>
+  </nav>
   <span id="total"></span>
 </header>
 <main>
   <nav id="tree" aria-label="Metadata structure"><p class="muted">Loading…</p></nav>
   <section id="detail"><p class="muted">Select a field in the tree to see its values.</p></section>
+  <section id="aggregate" hidden>
+    <h2>One row per dataset</h2>
+    <p class="muted">Tick fields in the tree to add columns. Multiple values are joined with the separator.</p>
+    <ol id="chips"></ol>
+    <div class="controls">
+      <label>Separator <input id="separator" value="; " size="4" maxlength="20"></label>
+      <button id="export">Export CSV</button>
+    </div>
+    <div id="agg-msg" class="error"></div>
+    <div id="agg-stats" class="stats"></div>
+    <div id="agg-table"></div>
+    <div class="controls"><button id="agg-more" hidden>Show 10 more</button></div>
+  </section>
 </main>
 <script src="/static/app.js"></script>
 </body>

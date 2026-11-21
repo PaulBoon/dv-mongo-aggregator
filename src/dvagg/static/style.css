@@ -28,3 +28,19 @@ td.v { word-break:break-word; position:relative; }
 td.v .bar { position:absolute; inset:2px auto 2px 0; background:var(--bar); z-index:-1; }
 td.v span { position:relative; }
 .error { color:#b00020; }
+[hidden] { display:none !important; }
+#tabs { display:flex; gap:.3rem; }
+#tabs button.active { background:var(--bar); border-color:var(--accent); }
+#total { margin-left:auto; color:var(--muted); }
+#aggregate { overflow:auto; padding:1rem 1.5rem; }
+#detail, #aggregate { min-width:0; }
+.pick { display:none; flex:none; margin:0; }
+body.aggregate .pick { display:inline; }
+#chips { display:flex; flex-wrap:wrap; gap:.4rem; list-style:none; margin:.6rem 0; padding:0; }
+#chips li { display:flex; align-items:center; gap:.2rem; border:1px solid var(--line); background:#f4f8fd; border-radius:12px; padding:1px 4px 1px 10px; }
+#chips li button { border:0; background:none; padding:0 .3rem; }
+#chips li button:disabled { visibility:hidden; }
+#agg-table { overflow-x:auto; }
+#agg-table table { max-width:none; width:auto; }
+#agg-table th { text-align:left; padding:3px 8px; border-bottom:2px solid var(--line); white-space:nowrap; }
+#agg-table td { max-width:28em; }
