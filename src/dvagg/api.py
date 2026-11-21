@@ -15,6 +15,8 @@ from .db import get_collection
 
 STATIC_DIR = Path(__file__).parent / "static"
 MAX_COLUMNS = 20
+MAX_FILTERS = 10
+MAX_FILTER_VALUES = 100
 
 app = FastAPI(title="dv-mongo-aggregator")
 
@@ -125,15 +127,29 @@ class Column(BaseModel):
         return (self.block, self.field, self.child)
 
 
+class TableFilter(Column):
+    """Dataset must have a value for this field; with ``values``, one of those."""
+
+    values: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(
+        default_factory=list, max_length=MAX_FILTER_VALUES
+    )
+
+    @property
+    def spec(self) -> pipelines.Filter:
+        return (self.block, self.field, self.child, tuple(self.values))
+
+
 class TableRequest(BaseModel):
     columns: list[Column] = Field(min_length=1, max_length=MAX_COLUMNS)
+    filters: list[TableFilter] = Field(default_factory=list, max_length=MAX_FILTERS)
     separator: str = Field(default="; ", max_length=20)
 
     @model_validator(mode="after")
-    def _unique_columns(self):
-        keys = [c.key for c in self.columns]
-        if len(set(keys)) != len(keys):
-            raise ValueError("Duplicate columns")
+    def _unique_columns_and_filters(self):
+        for items, what in ((self.columns, "columns"), (self.filters, "filters")):
+            keys = [c.key for c in items]
+            if len(set(keys)) != len(keys):
+                raise ValueError(f"Duplicate {what}")
         return self
 
 
@@ -153,7 +169,12 @@ def _headers(columns: list[Column]) -> list[str]:
 def _table_rows(
     coll: Collection, req: TableRequest, *, offset: int = 0, limit: int | None = None
 ) -> Iterator[list[str]]:
-    pipeline = pipelines.table([c.key for c in req.columns], offset=offset, limit=limit)
+    pipeline = pipelines.table(
+        [c.key for c in req.columns],
+        filters=[f.spec for f in req.filters],
+        offset=offset,
+        limit=limit,
+    )
     cursor = coll.aggregate(pipeline, allowDiskUse=True, maxTimeMS=settings.max_time_ms)
     for doc in cursor:
         yield [doc.get("id") or ""] + [
@@ -162,26 +183,33 @@ def _table_rows(
         ]
 
 
-def _validate_columns(coll: Collection, columns: list[Column]) -> None:
-    for c in columns:
+def _validate(coll: Collection, req: TableRequest) -> None:
+    for c in [*req.columns, *req.filters]:
         _require_leaf(coll, c.block, c.field, c.child)
 
 
 @app.post("/api/table")
 def table_preview(coll: Coll, req: PreviewRequest):
-    _validate_columns(coll, req.columns)
+    _validate(coll, req)
     rows = list(_table_rows(coll, req, offset=req.offset, limit=req.limit))
+    total = coll.estimated_document_count()
+    if req.filters:
+        counted = _run(coll, pipelines.count_matching([f.spec for f in req.filters]))
+        matching = counted[0]["n"] if counted else 0
+    else:
+        matching = total
     return {
         "columns": ["id", *_headers(req.columns)],
         "rows": rows,
         "offset": req.offset,
-        "totalDatasets": coll.estimated_document_count(),
+        "totalDatasets": total,
+        "matchingDatasets": matching,
     }
 
 
 @app.post("/api/table/export")
 def table_export(coll: Coll, req: TableRequest):
-    _validate_columns(coll, req.columns)
+    _validate(coll, req)
 
     def rows() -> Iterator[list[str]]:
         yield ["id", *_headers(req.columns)]

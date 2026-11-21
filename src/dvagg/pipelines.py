@@ -236,9 +236,41 @@ def _column_values(block: str, field: str, child: str | None) -> dict[str, Any]:
     }
 
 
+Filter = tuple[str, str, str | None, tuple[str, ...]]  # block, field, child, values
+
+
+def _filter_condition(f: Filter) -> dict[str, Any]:
+    block, field, child, values = f
+    present = {
+        "$filter": {
+            "input": _column_values(block, field, child),
+            "as": "x",
+            "cond": {"$and": [{"$ne": ["$$x", None]}, {"$ne": ["$$x", ""]}]},
+        }
+    }
+    if not values:
+        return {"$gt": [{"$size": present}, 0]}
+    # Compare as strings so numeric/boolean values match what the UI shows.
+    as_text = {"$map": {"input": present, "as": "x", "in": {"$toString": "$$x"}}}
+    return {
+        "$gt": [{"$size": {"$setIntersection": [as_text, {"$literal": list(values)}]}}, 0]
+    }
+
+
+def _filter_stages(filters: list[Filter]) -> Pipeline:
+    if not filters:
+        return []
+    return [{"$match": {"$expr": {"$and": [_filter_condition(f) for f in filters]}}}]
+
+
+def count_matching(filters: list[Filter]) -> Pipeline:
+    return [*_filter_stages(filters), {"$count": "n"}]
+
+
 def table(
     columns: list[tuple[str, str, str | None]],
     *,
+    filters: list[Filter] | None = None,
     offset: int = 0,
     limit: int | None = None,
 ) -> Pipeline:
@@ -249,8 +281,8 @@ def table(
     }
     for i, (block, field, child) in enumerate(columns):
         project[f"c{i}"] = _column_values(block, field, child)
-    # Sort and page before projecting so only the returned page is computed.
-    stages: Pipeline = [{"$sort": {"_id": 1}}]
+    # Filter, sort and page before projecting so only the returned page is computed.
+    stages: Pipeline = [*_filter_stages(filters or []), {"$sort": {"_id": 1}}]
     if offset:
         stages.append({"$skip": offset})
     if limit is not None:

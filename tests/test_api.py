@@ -201,3 +201,75 @@ def test_table_export_csv(client):
         "pid:2,'=SUM(1),Dutch",
         "pid:3,,",
     ]
+
+
+def filtered(client, filters, columns=None, **extra):
+    body = {"columns": columns or [col("title")], "filters": filters, **extra}
+    return client.post("/api/table", json=body)
+
+
+def pids(response):
+    return [row[0] for row in response.json()["rows"]]
+
+
+def test_filter_requires_any_value(client):
+    r = filtered(client, [col("language")])
+    assert pids(r) == ["pid:0", "pid:1", "pid:2"]
+    assert r.json()["matchingDatasets"] == 3
+    assert r.json()["totalDatasets"] == 4
+
+
+def test_filter_on_child_of_compound(client):
+    r = filtered(client, [col("author", "authorAffiliation")])
+    assert pids(r) == ["pid:0"]
+
+
+def test_filter_values_match_any_of_them(client):
+    assert pids(filtered(client, [{**col("language"), "values": ["Dutch"]}])) == ["pid:0", "pid:2"]
+    r = filtered(client, [{**col("language"), "values": ["English", "Dutch"]}])
+    assert pids(r) == ["pid:0", "pid:1", "pid:2"]
+    assert pids(filtered(client, [{**col("language"), "values": ["dutch"]}])) == []
+
+
+def test_filters_combine_with_and_and_need_not_be_columns(client):
+    r = filtered(
+        client,
+        [{**col("language"), "values": ["Dutch"]}, col("author", "authorName")],
+        columns=[col("title")],
+    )
+    assert pids(r) == ["pid:0"]
+    assert r.json()["matchingDatasets"] == 1
+
+
+def test_filter_applies_before_paging(client):
+    body = {"columns": [col("title")], "filters": [col("language")], "limit": 1, "offset": 2}
+    r = client.post("/api/table", json=body).json()
+    assert [row[0] for row in r["rows"]] == ["pid:2"]
+    assert r["matchingDatasets"] == 3
+
+
+def test_filter_without_matches(client):
+    r = filtered(client, [{**col("language"), "values": ["Klingon"]}])
+    assert r.json()["rows"] == []
+    assert r.json()["matchingDatasets"] == 0
+
+
+def test_filter_values_are_literals_not_expressions(client):
+    r = filtered(client, [{**col("language"), "values": ["$language", "$$ROOT"]}])
+    assert r.status_code == 200
+    assert r.json()["matchingDatasets"] == 0
+
+
+def test_filter_validation(client):
+    assert filtered(client, [col("nope")]).status_code == 404
+    assert filtered(client, [col("author")]).status_code == 400
+    assert filtered(client, [col("language"), col("language")]).status_code == 422
+    assert filtered(client, [{**col("language"), "values": [""]}]).status_code == 422
+
+
+def test_table_export_honours_filters(client):
+    r = client.post(
+        "/api/table/export",
+        json={"columns": [col("language")], "filters": [{**col("language"), "values": ["Dutch"]}]},
+    )
+    assert r.text.splitlines() == ["id,language", "pid:0,English; Dutch", "pid:2,Dutch"]

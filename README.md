@@ -19,6 +19,7 @@ See [DESIGN.md](DESIGN.md) for the architecture.
 - Switch to the **Aggregate** tab and tick fields in the tree (or click their rows) to add columns. Columns can be reordered (◂ ▸) and removed (✕).
 - The result is **one row per dataset**: the persistent ID plus one column per selected field. The first 10 rows are shown, with "Show 10 more" for further pages.
 - Multi-valued fields (arrays, or a child of a repeated compound such as `author › authorName`) are flattened into a single cell, joined with a configurable separator (default `; `).
+- **Filters:** the "filter" button next to a field in the tree restricts the table to datasets that have a value for that field. Leave the values box empty for "has any value", or enter accepted values (one per line) to require at least one of them. Several filters must all match, and a filtered field does not need to be a column. The status line shows how many datasets match.
 - **Export CSV** downloads all rows. Cells starting with `=`, `+`, `-` or `@` are prefixed with `'` so spreadsheets don't evaluate them.
 
 Verified against the real database (9,578 datasets): block and `language` counts match the Compass examples below (English 931, Dutch 556, German 14), with responses under 0.2 s.
@@ -51,12 +52,13 @@ Settings (environment variables; defaults are the values listed below):
 
 ## How the aggregate table is built
 
-1. **Select:** every column is a field path `block › field` or `block › field › child` (for example `citation › author › authorName`). The browser sends these as `{block, field, child?}`.
-2. **Validate:** each path is looked up in the data first. Unknown fields return 404, compound fields without a child return 400, and duplicate columns or more than 20 columns return 422. Names are only ever used as literal strings in the query, never as operators.
-3. **Query:** the datasets are sorted by `_id` (so paging is stable), the requested page is cut out, and only then are the columns computed. For each dataset a column becomes a list of values: a single value is wrapped in a list, a missing field gives an empty list, and a child of a compound collects that child from every compound object.
-4. **Flatten:** the values of each column are joined with the separator (`; ` by default) into one cell. Empty or missing values give an empty cell, and booleans are written as `true`/`false`.
-5. **Identify:** the first column is the dataset's persistent ID (`datasetVersion.datasetPersistentId`, falling back to `persistentUrl`).
-6. **Export:** the same query runs without paging and is streamed as CSV. Cells starting with `=`, `+`, `-` or `@` get a `'` prefix.
+1. **Select:** every column is a field path `block › field` or `block › field › child` (for example `citation › author › authorName`). The browser sends these as `{block, field, child?}`. Filters use the same path plus a `values` list.
+2. **Validate:** each path (column or filter) is looked up in the data first. Unknown fields return 404, compound fields without a child return 400, and duplicates, empty filter values or too many columns (20), filters (10) or filter values (100) return 422. Names and filter values are only ever used as literal strings in the query, never as operators.
+3. **Filter:** a dataset has a value for a field when the field's values contain something other than null or an empty string. With listed values, the dataset's values (compared as text, case-sensitive, exact) must contain at least one of them. All filters are combined with AND.
+4. **Query:** matching datasets are sorted by `_id` (so paging is stable), the requested page is cut out, and only then are the columns computed. For each dataset a column becomes a list of values: a single value is wrapped in a list, a missing field gives an empty list, and a child of a compound collects that child from every compound object.
+5. **Flatten:** the values of each column are joined with the separator (`; ` by default) into one cell. Empty or missing values give an empty cell, and booleans are written as `true`/`false`.
+6. **Identify:** the first column is the dataset's persistent ID (`datasetVersion.datasetPersistentId`, falling back to `persistentUrl`).
+7. **Export:** the same query, including the filters, runs without paging and is streamed as CSV. Cells starting with `=`, `+`, `-` or `@` get a `'` prefix.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -64,8 +66,8 @@ Settings (environment variables; defaults are the values listed below):
 | GET | `/api/fields?block=…[&parent=…]` | fields of a block, or children of a compound |
 | GET | `/api/facet?block=…&field=…[&child=…&limit=&offset=&mode=]` | values and counts plus totals |
 | GET | `/api/facet/export?block=…&field=…[&child=…&mode=]` | full facet as CSV |
-| POST | `/api/table` | preview rows: `{columns, separator, limit, offset}` |
-| POST | `/api/table/export` | all rows as CSV: `{columns, separator}` |
+| POST | `/api/table` | preview rows: `{columns, filters, separator, limit, offset}`; returns `matchingDatasets` and `totalDatasets` |
+| POST | `/api/table/export` | all rows as CSV: `{columns, filters, separator}` |
 
 ## Code layout
 

@@ -8,7 +8,9 @@ let selectedNode = null;
 let mode = "datasets";
 let view = "explore";
 const columns = []; // [{block, field, child}] in display order
+const filters = []; // [{block, field, child, values: string}] values = raw textarea text
 const checkboxes = new Map(); // column key -> tree checkbox
+const filterButtons = new Map(); // column key -> tree filter button
 
 function el(tag, props = {}, ...kids) {
   const e = Object.assign(document.createElement(tag), props);
@@ -48,6 +50,16 @@ function makeNode(label, count, info, path, loadChildren) {
   row.append(el("span", { textContent: label }));
   if (info) row.append(el("span", { className: "type", textContent: info }));
   row.append(el("span", { className: "count", textContent: fmt.format(count) }));
+  if (path && !expandable) {
+    const fb = el("button", { className: "filter-btn", textContent: "filter", title: "Require a value (filter)" });
+    fb.classList.toggle("on", filters.some((f) => colKey(f) === colKey(path)));
+    filterButtons.set(colKey(path), fb);
+    fb.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setFilter(path, !filters.some((f) => colKey(f) === colKey(path)));
+    });
+    row.append(fb);
+  }
   const li = el("li", {}, row);
   let kids = null;
 
@@ -198,7 +210,47 @@ function columnsChanged() {
   loadTable(true);
 }
 
-const tableBody = () => ({ columns, separator: separator.value });
+const filterList = document.getElementById("filters");
+const filterValues = (f) => f.values.split("\n").map((v) => v.trim()).filter(Boolean);
+
+function setFilter(path, on) {
+  const key = colKey(path);
+  const i = filters.findIndex((f) => colKey(f) === key);
+  if (on && i < 0) filters.push({ block: path.block, field: path.field, child: path.child ?? null, values: "" });
+  if (!on && i >= 0) filters.splice(i, 1);
+  filterButtons.get(key)?.classList.toggle("on", on);
+  renderFilters();
+  loadTable(true);
+}
+
+function renderFilters() {
+  filterList.replaceChildren(...filters.map((f) => {
+    const box = el("textarea", {
+      value: f.values,
+      rows: 2,
+      placeholder: "Any value — or accepted values, one per line",
+    });
+    box.addEventListener("input", () => {
+      f.values = box.value;
+      scheduleReload();
+    });
+    return el("li", {},
+      el("span", { className: "path", textContent: [f.block, f.field, f.child].filter(Boolean).join(" › ") }),
+      el("button", { textContent: "✕", title: "Remove filter", onclick: () => setFilter(f, false) }),
+      box);
+  }));
+}
+
+function scheduleReload() {
+  clearTimeout(aggTimer);
+  aggTimer = setTimeout(() => loadTable(true), 300);
+}
+
+const tableBody = () => ({
+  columns,
+  filters: filters.map((f) => ({ block: f.block, field: f.field, child: f.child, values: filterValues(f) })),
+  separator: separator.value,
+});
 
 async function postJson(path, body) {
   const res = await fetch(path, {
@@ -238,8 +290,10 @@ async function loadTable(reset) {
     }
     aggLoaded += data.rows.length;
     aggStats.textContent =
-      `Showing ${fmt.format(aggLoaded)} of ${fmt.format(data.totalDatasets)} datasets · ${columns.length} column${columns.length === 1 ? "" : "s"}`;
-    aggMore.hidden = aggLoaded >= data.totalDatasets;
+      `Showing ${fmt.format(aggLoaded)} of ${fmt.format(data.matchingDatasets)} ` +
+      (filters.length ? `matching datasets (${fmt.format(data.totalDatasets)} in total)` : "datasets") +
+      ` · ${columns.length} column${columns.length === 1 ? "" : "s"}`;
+    aggMore.hidden = aggLoaded >= data.matchingDatasets;
   } catch (e) {
     if (request === aggRequest) aggMsg.textContent = e.message;
   }
@@ -271,10 +325,7 @@ document.getElementById("tab-explore").addEventListener("click", () => setView("
 document.getElementById("tab-aggregate").addEventListener("click", () => setView("aggregate"));
 document.getElementById("export").addEventListener("click", exportTable);
 aggMore.addEventListener("click", () => loadTable(false));
-separator.addEventListener("input", () => {
-  clearTimeout(aggTimer);
-  aggTimer = setTimeout(() => loadTable(true), 300);
-});
+separator.addEventListener("input", scheduleReload);
 
 loadTree().catch((e) => {
   tree.replaceChildren(el("p", { className: "error", textContent: e.message }));
