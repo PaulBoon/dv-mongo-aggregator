@@ -21,19 +21,22 @@
   <section id="detail"><p class="muted">Select a field in the tree to see its values.</p></section>
   <section id="aggregate" hidden>
     <h2>One row per dataset</h2>
-    <p class="muted">Tick fields in the tree to add columns. Multiple values are joined with the array element separator.</p>
+    <p class="muted">Tick fields in the tree to add columns. Multiple values of a field are joined into one cell with "; ".</p>
     <ol id="chips"></ol>
     <h3>Filters</h3>
     <p class="muted">Use the "filter" button next to a field in the tree to require a value. Leave the box empty for "has any value", or list accepted values, one per line. All filters must match.</p>
     <ul id="filters"></ul>
-    <div class="controls">
-      <label>Array element separator <input id="separator" value="; " size="4" maxlength="20"></label>
-      <button id="export">Export CSV</button>
-    </div>
+    <hr class="divider">
+    <h3>Results</h3>
+    <div class="controls" id="agg-controls"></div>
+    <div id="agg-pipeline"></div>
     <div id="agg-msg" class="error"></div>
     <div id="agg-stats" class="stats"></div>
     <div id="agg-table"></div>
-    <div class="controls"><button id="agg-more" hidden>Show 10 more</button></div>
+    <div class="controls">
+      <button id="agg-more" hidden>Show 10 more</button>
+      <button id="export" disabled>Export CSV</button>
+    </div>
   </section>
 </main>
 <script src="/static/app.js"></script>

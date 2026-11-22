@@ -18,14 +18,17 @@ See [DESIGN.md](DESIGN.md) for the architecture.
 - **Facets:** selecting a field shows its distinct values and counts, top 10 first, with "Show 10 more" and "Show all". The header shows the number of distinct values and how many datasets have or lack the field.
 - **Counting:** a dropdown switches between counting datasets (default, like search facets) and counting every occurrence. Single and array values, and single-object and array compounds, are handled alike.
 - **Export CSV:** downloads the full facet for a field (`value,count`), highest count first.
+- **Show pipeline:** shows the MongoDB aggregation pipeline behind the full facet, with a **Copy** button (see [Viewing and reusing the pipeline](#viewing-and-reusing-the-pipeline)).
 
 **Aggregate**
 
 - Switch to the **Aggregate** tab and tick fields in the tree (or click their rows) to add columns. Columns can be reordered (◂ ▸) and removed (✕).
+- The tab has two parts, separated by a divider: the **configuration** (selected columns and filters) on top and the **results** below it.
 - The result is **one row per dataset**: the persistent ID plus one column per selected field. The first 10 rows are shown, with "Show 10 more" for further pages.
-- Multi-valued fields (arrays, or a child of a repeated compound such as `author › authorName`) are flattened into a single cell, joined with a configurable "array element separator" (default `; `).
+- Multi-valued fields (arrays, or a child of a repeated compound such as `author › authorName`) are flattened into a single cell, joined with `; `.
 - **Filters:** the "filter" button next to a field in the tree restricts the table to datasets that have a value for that field. Leave the values box empty for "has any value", or enter accepted values (one per line) to require at least one of them. Several filters must all match, and a filtered field does not need to be a column. The status line shows how many datasets match.
-- **Export CSV** downloads all rows. Cells that look like formulas (starting with `=`, `+`, `-` or `@`) are prefixed with `'` so spreadsheets don't evaluate them; plain numbers such as `-5` are left as they are.
+- **Show pipeline** (above the table) shows the pipeline for the current columns and filters and updates as you change them. Use **Copy** to take it away.
+- **Export CSV** (below the table, enabled once a column is selected) downloads all rows. Cells that look like formulas (starting with `=`, `+`, `-` or `@`) are prefixed with `'` so spreadsheets don't evaluate them; plain numbers such as `-5` are left as they are.
 
 Verified against the real database (9,578 datasets): block and `language` counts match the Compass examples below (English 931, Dutch 556, German 14), with responses under 0.2 s.
 
@@ -61,7 +64,7 @@ Settings (environment variables; defaults are the values listed below):
 2. **Validate:** each path (column or filter) is looked up in the data first. Unknown fields return 404, compound fields without a child return 400, and duplicates, empty filter values or too many columns (20), filters (10) or filter values (100) return 422. Names and filter values are only ever used as literal strings in the query, never as operators.
 3. **Filter:** a dataset has a value for a field when the field's values contain something other than null or an empty string. With listed values, the dataset's values (compared as text, case-sensitive, exact) must contain at least one of them. All filters are combined with AND.
 4. **Query:** matching datasets are sorted by `_id` (so paging is stable), the requested page is cut out, and only then are the columns computed. For each dataset a column becomes a list of values: a single value is wrapped in a list, a missing field gives an empty list, and a child of a compound collects that child from every compound object.
-5. **Flatten:** the values of each column are joined with the array element separator (`; ` by default) into one cell. Empty or missing values give an empty cell, and booleans are written as `true`/`false`.
+5. **Flatten:** inside the same pipeline, the values of each column are joined with `; ` (the `ARRAY_SEPARATOR` constant in [pipelines.py](src/dvagg/pipelines.py)) into one text cell. Null values are skipped, numbers and booleans become text (`true`/`false`), and a missing field gives an empty cell. The output fields are named after the column headers (non-word characters become `_`, so `author.authorName` becomes `author_authorName`).
 6. **Identify:** the first column is the dataset's persistent ID (`datasetVersion.datasetPersistentId`, falling back to `persistentUrl`).
 7. **Export:** the same query, including the filters, runs without paging and is streamed as CSV. Cells that look like formulas (starting with `=`, `+`, `-` or `@`, but not plain numbers) get a `'` prefix.
 
@@ -72,8 +75,23 @@ Settings (environment variables; defaults are the values listed below):
 | GET | `/api/fields?block=…[&parent=…]` | fields of a block, or children of a compound |
 | GET | `/api/facet?block=…&field=…[&child=…&limit=&offset=&mode=]` | values and counts plus totals |
 | GET | `/api/facet/export?block=…&field=…[&child=…&mode=]` | full facet as CSV |
-| POST | `/api/table` | preview rows: `{columns, filters, separator, limit, offset}`; returns `matchingDatasets` and `totalDatasets` |
-| POST | `/api/table/export` | all rows as CSV: `{columns, filters, separator}` |
+| GET | `/api/facet/pipeline?block=…&field=…[&child=…&mode=]` | the pipeline behind the full facet: `{database, collection, pipeline}` |
+| POST | `/api/table` | preview rows: `{columns, filters, limit, offset}`; returns `matchingDatasets` and `totalDatasets` |
+| POST | `/api/table/export` | all rows as CSV: `{columns, filters}` |
+| POST | `/api/table/pipeline` | the pipeline behind the CSV export (no paging): `{columns, filters}` |
+
+## Viewing and reusing the pipeline
+
+Both the facet view (Explore) and the Aggregate tab have a **Show pipeline** button. It shows the MongoDB aggregation pipeline as JSON, and **Copy** puts it on the clipboard. To run it yourself:
+
+1. In MongoDB Compass, open the collection shown above the pipeline (by default `json_inspect.docs`).
+2. Go to the **Aggregations** tab, switch to **Text** mode, and paste the pipeline.
+
+The pipeline is the one the app runs, not an approximation:
+
+- **Facet:** the full list of values with their counts (`_id` is the value), highest count first. It is what Export CSV uses, so it has no 10-value limit.
+- **Aggregate table:** all matching datasets, with the filters, the joined cells and the persistent ID as `id`. It has no paging, so add a `$limit` stage when you only want a few rows. Its output matches the CSV export row by row.
+- The pipeline only uses plain JSON, so it also works in `mongosh` with `db.docs.aggregate(<pipeline>)`.
 
 ## Code layout
 

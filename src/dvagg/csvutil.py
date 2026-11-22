@@ -20,12 +20,6 @@ def safe_cell(value: Any) -> Any:
     return value
 
 
-def format_value(value: Any) -> str:
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    return str(value)
-
-
 def stream_csv(rows: Iterable[list[Any]]) -> Iterator[str]:
     """Yield CSV text chunk per row, neutralising spreadsheet formulas."""
     buf = io.StringIO()

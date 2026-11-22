@@ -1,3 +1,5 @@
+import csv
+
 import pytest
 from fastapi.testclient import TestClient
 from pymongo import MongoClient
@@ -162,11 +164,11 @@ def test_table_one_row_per_dataset_with_flattened_values(client):
     ]
 
 
-def test_table_separator_and_paging(client):
-    body = {"columns": [col("language")], "separator": "|", "limit": 1}
+def test_table_paging(client):
+    body = {"columns": [col("language")], "limit": 1}
     first = client.post("/api/table", json=body).json()
     second = client.post("/api/table", json={**body, "offset": 1}).json()
-    assert first["rows"] == [["pid:0", "English|Dutch"]]
+    assert first["rows"] == [["pid:0", "English; Dutch"]]
     assert second["rows"] == [["pid:1", "English"]]
 
 
@@ -190,13 +192,13 @@ def test_table_validation(client):
 def test_table_export_csv(client):
     r = client.post(
         "/api/table/export",
-        json={"columns": [col("title"), col("language")], "separator": ", "},
+        json={"columns": [col("title"), col("language")]},
     )
     assert r.headers["content-type"].startswith("text/csv")
     assert 'filename="datasets.csv"' in r.headers["content-disposition"]
     assert r.text.splitlines() == [
         "id,title,language",
-        "pid:0,,\"English, Dutch\"",
+        "pid:0,,English; Dutch",
         "pid:1,,English",
         "pid:2,'=SUM(1),Dutch",
         "pid:3,,",
@@ -301,3 +303,54 @@ def test_status_masks_credentials():
 
     assert _mask_credentials("mongodb://user:secret@host:27017/db") == "mongodb://***@host:27017/db"
     assert _mask_credentials("mongodb://localhost:27017") == "mongodb://localhost:27017"
+
+
+def _collection():
+    return app.dependency_overrides[get_collection]()
+
+
+def test_table_pipeline_reproduces_the_export(client):
+    body = {
+        "columns": [col("language"), col("author", "authorName")],
+        "filters": [col("language")],
+    }
+    data = client.post("/api/table/pipeline", json=body).json()
+    assert (data["database"], data["collection"]) == ("dvagg_test", "docs")
+
+    docs = list(_collection().aggregate(data["pipeline"]))
+    assert docs == [
+        {"id": "pid:0", "language": "English; Dutch", "author_authorName": "A; B"},
+        {"id": "pid:1", "language": "English", "author_authorName": "C"},
+        {"id": "pid:2", "language": "Dutch", "author_authorName": ""},
+    ]
+    exported = list(csv.reader(client.post("/api/table/export", json=body).text.splitlines()))
+    assert exported[1:] == [list(d.values()) for d in docs]
+
+
+def test_facet_pipeline_reproduces_the_facet(client):
+    params = {"block": "citation", "field": "language"}
+    data = client.get("/api/facet/pipeline", params=params).json()
+    docs = list(_collection().aggregate(data["pipeline"]))
+    assert docs == [{"_id": "Dutch", "count": 2}, {"_id": "English", "count": 2}]
+    occurrences = client.get("/api/facet/pipeline", params={**params, "mode": "occurrences"}).json()
+    assert occurrences["pipeline"] != data["pipeline"]
+
+
+def test_pipeline_endpoints_validate(client):
+    assert client.get("/api/facet/pipeline", params={"block": "citation", "field": "nope"}).status_code == 404
+    assert client.get("/api/facet/pipeline", params={"block": "citation", "field": "author"}).status_code == 400
+    assert client.post("/api/table/pipeline", json={"columns": [col("nope")]}).status_code == 404
+    assert client.post("/api/table/pipeline", json={"columns": []}).status_code == 422
+
+
+def test_output_names_are_safe_and_unique():
+    from dvagg.api import _output_names
+
+    assert _output_names(["id", "a.b", "a_b", "title", "$x"]) == ["id_2", "a_b", "a_b_2", "title", "_x"]
+
+
+def test_ui_files_must_be_revalidated_by_browsers(client):
+    for url in ("/", "/static/app.js", "/static/index.html", "/static/style.css"):
+        r = client.get(url)
+        assert r.status_code == 200
+        assert r.headers["cache-control"] == "no-cache"

@@ -28,6 +28,10 @@ td.v { word-break:break-word; position:relative; }
 td.v .bar { position:absolute; inset:2px auto 2px 0; background:var(--bar); z-index:-1; }
 td.v span { position:relative; }
 .error { color:#b00020; }
+.pipeline { margin:.6rem 0; border:1px solid var(--line); border-radius:6px; background:#f6f8fa; max-width:900px; }
+.pipeline header { display:flex; align-items:center; gap:.6rem; padding:.3rem .6rem; border-bottom:1px solid var(--line); font-size:.85em; color:var(--muted); }
+.pipeline header span { flex:1; }
+.pipeline pre { margin:0; padding:.6rem; max-height:24em; overflow:auto; font:12px/1.4 ui-monospace, Menlo, Consolas, monospace; }
 [hidden] { display:none !important; }
 #tabs { display:flex; gap:.3rem; }
 #tabs button.active { background:var(--bar); border-color:var(--accent); }
@@ -46,6 +50,7 @@ body.aggregate .pick { display:inline; }
 #chips li button { border:0; background:none; padding:0 .3rem; }
 #chips li button:disabled { visibility:hidden; }
 #aggregate h3 { font-size:.95rem; margin:1rem 0 .2rem; }
+#aggregate .divider { border:0; border-top:2px solid var(--line); margin:1.4rem 0 0; }
 #filters { list-style:none; margin:.4rem 0; padding:0; display:flex; flex-direction:column; gap:.4rem; max-width:700px; padding-left:0; }
 #filters li { display:grid; grid-template-columns:1fr auto; gap:.3rem .5rem; align-items:start; border:1px solid var(--line); border-radius:6px; padding:.4rem .6rem; background:#fffaf0; }
 #filters textarea { grid-column:1 / 2; font:inherit; width:100%; min-height:2.6em; resize:vertical; }

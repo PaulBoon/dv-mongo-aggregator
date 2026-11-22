@@ -29,6 +29,70 @@ async function api(path, params = {}) {
   return res.json();
 }
 
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return;
+  } catch {
+    // Clipboard API unavailable (e.g. insecure context): fall back to a hidden textarea.
+  }
+  const area = el("textarea", { value: text });
+  area.style.cssText = "position:fixed;opacity:0";
+  document.body.append(area);
+  area.select();
+  document.execCommand("copy");
+  area.remove();
+}
+
+// "Show pipeline" toggle plus a box with the MongoDB aggregation pipeline as JSON,
+// ready to paste into Compass. `fetchPipeline` returns {database, collection, pipeline}.
+const pipelineOpen = { facet: false, table: false };
+
+function pipelineView(key, fetchPipeline) {
+  const toggle = el("button", { title: "View the MongoDB aggregation pipeline behind this result" });
+  const where = el("span");
+  const copy = el("button", { textContent: "Copy" });
+  const code = el("pre");
+  const box = el("div", { className: "pipeline" }, el("header", {}, where, copy), code);
+  let request = 0;
+
+  function sync() {
+    box.hidden = !pipelineOpen[key];
+    toggle.textContent = pipelineOpen[key] ? "Hide pipeline" : "Show pipeline";
+  }
+
+  async function refresh() {
+    if (!pipelineOpen[key]) return;
+    const current = ++request;
+    try {
+      const data = await fetchPipeline();
+      if (current !== request) return;
+      where.textContent = `Run on ${data.database}.${data.collection}: paste into the Aggregations tab in Compass (Text mode)`;
+      code.textContent = JSON.stringify(data.pipeline, null, 2);
+      copy.disabled = false;
+    } catch (e) {
+      if (current !== request) return;
+      where.textContent = "";
+      code.textContent = e.message;
+      copy.disabled = true;
+    }
+  }
+
+  toggle.addEventListener("click", () => {
+    pipelineOpen[key] = !pipelineOpen[key];
+    sync();
+    refresh();
+  });
+  copy.addEventListener("click", async () => {
+    await copyText(code.textContent);
+    copy.textContent = "Copied!";
+    setTimeout(() => { copy.textContent = "Copy"; }, 1500);
+  });
+  sync();
+  refresh();
+  return { toggle, box, refresh };
+}
+
 function colKey({ block, field, child }) {
   return JSON.stringify([block, field, child ?? null]);
 }
@@ -133,8 +197,9 @@ async function showFacet(path) {
     el("option", { value: "occurrences", textContent: "count occurrences" }));
   modeSel.value = mode;
   const msg = el("div", { className: "error" });
-  const controls = el("div", { className: "controls" }, more, all, modeSel, exp);
-  detail.replaceChildren(el("h2", { textContent: title }), stats, controls, msg, el("table", {}, tbody));
+  const pipe = pipelineView("facet", () => api("/api/facet/pipeline", { ...path, mode }));
+  const controls = el("div", { className: "controls" }, more, all, modeSel, exp, pipe.toggle);
+  detail.replaceChildren(el("h2", { textContent: title }), stats, controls, pipe.box, msg, el("table", {}, tbody));
 
   async function load(limit) {
     msg.textContent = "";
@@ -172,7 +237,12 @@ const aggMsg = document.getElementById("agg-msg");
 const aggStats = document.getElementById("agg-stats");
 const aggTable = document.getElementById("agg-table");
 const aggMore = document.getElementById("agg-more");
-const separator = document.getElementById("separator");
+const aggPipe = pipelineView("table", async () => {
+  if (!columns.length) throw new Error("Select at least one column to see the pipeline.");
+  return (await postJson("/api/table/pipeline", tableBody())).json();
+});
+document.getElementById("agg-controls").append(aggPipe.toggle);
+document.getElementById("agg-pipeline").append(aggPipe.box);
 let aggLoaded = 0;
 let aggRequest = 0;
 let aggTimer = null;
@@ -249,7 +319,6 @@ function scheduleReload() {
 const tableBody = () => ({
   columns,
   filters: filters.map((f) => ({ block: f.block, field: f.field, child: f.child, values: filterValues(f) })),
-  separator: separator.value,
 });
 
 async function postJson(path, body) {
@@ -266,10 +335,14 @@ async function postJson(path, body) {
   return res;
 }
 
+const exportButton = document.getElementById("export");
+
 async function loadTable(reset) {
   const request = ++aggRequest;
   aggMsg.textContent = "";
   if (reset) aggLoaded = 0;
+  if (reset) aggPipe.refresh();
+  exportButton.disabled = !columns.length;
   if (!columns.length) {
     aggTable.replaceChildren();
     aggStats.textContent = "";
@@ -323,18 +396,20 @@ function setView(next) {
 
 document.getElementById("tab-explore").addEventListener("click", () => setView("explore"));
 document.getElementById("tab-aggregate").addEventListener("click", () => setView("aggregate"));
-document.getElementById("export").addEventListener("click", exportTable);
+exportButton.addEventListener("click", exportTable);
 aggMore.addEventListener("click", () => loadTable(false));
-separator.addEventListener("input", scheduleReload);
 
 let treeLoaded = false;
+let treeLoading = null;
 
 function loadTreeOnce() {
-  return loadTree()
+  treeLoading ??= loadTree()
     .then(() => { treeLoaded = true; })
     .catch((e) => {
       tree.replaceChildren(el("p", { className: "error", textContent: e.message }));
-    });
+    })
+    .finally(() => { treeLoading = null; });
+  return treeLoading;
 }
 
 const conn = document.getElementById("conn");

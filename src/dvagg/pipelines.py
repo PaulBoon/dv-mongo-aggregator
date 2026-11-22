@@ -9,6 +9,9 @@ from typing import Any
 
 Pipeline = list[dict[str, Any]]
 
+# Joins the values of a multi-valued field into one cell.
+ARRAY_SEPARATOR = "; "
+
 BLOCKS_PATH = "$datasetVersion.metadataBlocks"
 
 
@@ -267,20 +270,45 @@ def count_matching(filters: list[Filter]) -> Pipeline:
     return [*_filter_stages(filters), {"$count": "n"}]
 
 
+def _joined(values: dict[str, Any], separator: str) -> dict[str, Any]:
+    """Flatten an array of values into one string, skipping nulls."""
+    present = {"$filter": {"input": values, "as": "x", "cond": {"$ne": ["$$x", None]}}}
+    as_text = {"$map": {"input": present, "as": "x", "in": {"$toString": "$$x"}}}
+    joined = {
+        "$reduce": {
+            "input": as_text,
+            "initialValue": None,
+            "in": {
+                "$cond": [
+                    {"$eq": ["$$value", None]},
+                    "$$this",
+                    {"$concat": ["$$value", {"$literal": separator}, "$$this"]},
+                ]
+            },
+        }
+    }
+    return {"$ifNull": [joined, ""]}
+
+
 def table(
     columns: list[tuple[str, str, str | None]],
+    names: list[str],
     *,
     filters: list[Filter] | None = None,
+    separator: str = ARRAY_SEPARATOR,
     offset: int = 0,
     limit: int | None = None,
 ) -> Pipeline:
-    """One document per dataset: ``id`` plus ``c0..cN`` arrays of column values."""
+    """One document per dataset: ``id`` plus one joined string per column.
+
+    ``names`` are the output field names, one per column.
+    """
     project: dict[str, Any] = {
         "_id": 0,
         "id": {"$ifNull": ["$datasetVersion.datasetPersistentId", "$persistentUrl"]},
     }
-    for i, (block, field, child) in enumerate(columns):
-        project[f"c{i}"] = _column_values(block, field, child)
+    for (block, field, child), name in zip(columns, names, strict=True):
+        project[name] = _joined(_column_values(block, field, child), separator)
     # Filter, sort and page before projecting so only the returned page is computed.
     stages: Pipeline = [*_filter_stages(filters or []), {"$sort": {"_id": 1}}]
     if offset:

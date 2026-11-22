@@ -12,7 +12,7 @@ from pymongo.errors import PyMongoError
 
 from . import pipelines
 from .config import settings
-from .csvutil import format_value, safe_filename, stream_csv
+from .csvutil import safe_filename, stream_csv
 from .db import get_collection
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -139,6 +139,28 @@ def export_facet(
     )
 
 
+def _pipeline_response(coll: Collection, pipeline: pipelines.Pipeline) -> dict:
+    return {
+        "database": coll.database.name,
+        "collection": coll.name,
+        "pipeline": pipeline,
+    }
+
+
+@app.get("/api/facet/pipeline")
+def facet_pipeline(
+    coll: Coll,
+    block: Name,
+    field: Name,
+    child: Name | None = None,
+    mode: Mode = "datasets",
+):
+    """The pipeline behind the facet export: every value with its count."""
+    _require_leaf(coll, block, field, child)
+    pipeline = pipelines.facet_all(block, field, child, by_dataset=mode == "datasets")
+    return _pipeline_response(coll, pipeline)
+
+
 class Column(BaseModel):
     block: str = Field(min_length=1, max_length=200)
     field: str = Field(min_length=1, max_length=200)
@@ -164,7 +186,6 @@ class TableFilter(Column):
 class TableRequest(BaseModel):
     columns: list[Column] = Field(min_length=1, max_length=MAX_COLUMNS)
     filters: list[TableFilter] = Field(default_factory=list, max_length=MAX_FILTERS)
-    separator: str = Field(default="; ", max_length=20)
 
     @model_validator(mode="after")
     def _unique_columns_and_filters(self):
@@ -188,21 +209,41 @@ def _headers(columns: list[Column]) -> list[str]:
     ]
 
 
-def _table_rows(
-    coll: Collection, req: TableRequest, *, offset: int = 0, limit: int | None = None
-) -> Iterator[list[str]]:
+def _output_names(headers: list[str]) -> list[str]:
+    """Safe, unique MongoDB field names for the columns (``id`` is taken)."""
+    used = {"id"}
+    names = []
+    for header in headers:
+        base = re.sub(r"\W", "_", header) or "column"
+        name, n = base, 2
+        while name in used:
+            name, n = f"{base}_{n}", n + 1
+        used.add(name)
+        names.append(name)
+    return names
+
+
+def _table_pipeline(
+    req: TableRequest, *, offset: int = 0, limit: int | None = None
+) -> tuple[pipelines.Pipeline, list[str]]:
+    names = _output_names(_headers(req.columns))
     pipeline = pipelines.table(
         [c.key for c in req.columns],
+        names,
         filters=[f.spec for f in req.filters],
         offset=offset,
         limit=limit,
     )
+    return pipeline, names
+
+
+def _table_rows(
+    coll: Collection, req: TableRequest, *, offset: int = 0, limit: int | None = None
+) -> Iterator[list[str]]:
+    pipeline, names = _table_pipeline(req, offset=offset, limit=limit)
     cursor = coll.aggregate(pipeline, allowDiskUse=True, maxTimeMS=settings.max_time_ms)
     for doc in cursor:
-        yield [doc.get("id") or ""] + [
-            req.separator.join(format_value(v) for v in doc[f"c{i}"] if v is not None)
-            for i in range(len(req.columns))
-        ]
+        yield [doc.get("id") or "", *(doc.get(name, "") for name in names)]
 
 
 def _validate(coll: Collection, req: TableRequest) -> None:
@@ -229,6 +270,13 @@ def table_preview(coll: Coll, req: PreviewRequest):
     }
 
 
+@app.post("/api/table/pipeline")
+def table_pipeline(coll: Coll, req: TableRequest):
+    """The pipeline behind the CSV export: all matching datasets, no paging."""
+    _validate(coll, req)
+    return _pipeline_response(coll, _table_pipeline(req)[0])
+
+
 @app.post("/api/table/export")
 def table_export(coll: Coll, req: TableRequest):
     _validate(coll, req)
@@ -244,9 +292,18 @@ def table_export(coll: Coll, req: TableRequest):
     )
 
 
+class RevalidatingStaticFiles(StaticFiles):
+    """Static files that browsers must revalidate (ETag), so UI changes show up at once."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 @app.get("/", include_in_schema=False)
 def index():
-    return FileResponse(STATIC_DIR / "index.html")
+    return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
 
-app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+app.mount("/static", RevalidatingStaticFiles(directory=STATIC_DIR), name="static")
