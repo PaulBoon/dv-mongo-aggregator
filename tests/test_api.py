@@ -38,10 +38,10 @@ def author(name, affiliation=None):
     return obj
 
 
-def doc(citation_fields, files=None, **other_blocks):
+def doc(citation_fields, files=None, version=None, **other_blocks):
     blocks = {"citation": {"fields": citation_fields}}
     blocks.update({k: {"fields": v} for k, v in other_blocks.items()})
-    dataset_version = {"metadataBlocks": blocks}
+    dataset_version = {"metadataBlocks": blocks, **(version or {})}
     if files is not None:
         dataset_version["files"] = files
     return {"datasetVersion": dataset_version}
@@ -73,14 +73,28 @@ DOCS = [
             file("b.csv", "text/csv", 20, restricted=True),
             file("d.txt", "text/plain", 30),
         ],
+        version={"id": 201, "versionState": "RELEASED", "license": {"name": "CC0", "uri": "http://cc0"}},
         geospatial=[prim("country", "NL"), prim("title", "geo title")],
     ),
     doc(
         [cv("language", ["English"]), compound("author", [author("C")])],
         files=[file("c.txt", "text/plain", 5)],
+        version={"id": 202, "versionState": "DRAFT", "license": {"name": "CC0"}},
     ),
-    doc([cv("language", "Dutch"), prim("title", "=SUM(1)")], files=[]),
+    doc(
+        [cv("language", "Dutch"), prim("title", "=SUM(1)")],
+        files=[],
+        version={"id": 203, "versionState": "RELEASED"},
+    ),
     {"datasetVersion": {}},  # no metadata blocks at all
+]
+
+# top-level attributes of the dataset documents, in the same order as DOCS
+TOP_LEVEL = [
+    {"id": 101, "publisher": "DANS", "locks": ["Ingest", "Workflow"]},
+    {"id": 102, "publisher": "DANS"},
+    {"id": 103, "publisher": "Other"},
+    {},
 ]
 
 
@@ -93,7 +107,12 @@ def client():
         pytest.skip("MongoDB not available on localhost")
     coll = mongo["dvagg_test"]["docs"]
     coll.drop()
-    coll.insert_many([{**d, "persistentUrl": f"pid:{i}"} for i, d in enumerate(DOCS)])
+    coll.insert_many(
+        [
+            {**d, **TOP_LEVEL[i], "persistentUrl": f"pid:{i}"}
+            for i, d in enumerate(DOCS)
+        ]
+    )
     app.dependency_overrides[get_collection] = lambda: coll
     yield TestClient(app)
     app.dependency_overrides.clear()
@@ -515,4 +534,110 @@ def test_files_pipeline_reproduces_the_export(client):
     ]
     exported = list(csv.reader(client.post("/api/table/export", json=body).text.splitlines()))
     assert exported[0] == ["id", "label", "dataFile.checksum.value"]
+    assert exported[1:] == [list(d.values()) for d in docs]
+
+
+DATASET = "@dataset"
+VERSION = "@datasetVersion"
+
+
+def attr(block, path):
+    return {"block": block, "field": path}
+
+
+def test_top_level_and_version_attributes_are_discovered(client):
+    def fields(block, parent=None):
+        params = {"block": block, **({"parent": parent} if parent else {})}
+        return {f["name"]: f for f in client.get("/api/fields", params=params).json()["fields"]}
+
+    top = fields(DATASET)
+    # `_id` and the sections shown elsewhere (`datasetVersion`) are not listed
+    assert {k: v["count"] for k, v in top.items()} == {"id": 3, "publisher": 3, "persistentUrl": 4, "locks": 1}
+    assert top["locks"]["multiple"] is True
+    assert top["id"]["valueType"] == "number"
+
+    version = fields(VERSION)
+    # `metadataBlocks` and `files` are not listed
+    assert {k: v["count"] for k, v in version.items()} == {"id": 3, "versionState": 3, "license": 2}
+    assert version["license"]["typeClass"] == "compound"
+    assert {k: v["count"] for k, v in fields(VERSION, "license").items()} == {"name": 2, "uri": 1}
+    assert fields(DATASET, "publisher") == {}
+
+
+def test_top_level_and_version_facets(client):
+    def facet(block, field, **extra):
+        r = client.get("/api/facet", params={"block": block, "field": field, **extra})
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    publisher = facet(DATASET, "publisher")
+    assert publisher["values"] == [{"value": "DANS", "count": 2}, {"value": "Other", "count": 1}]
+    assert (publisher["datasetsWithValue"], publisher["datasetsWithoutValue"]) == (3, 1)
+    assert [v["value"] for v in facet(DATASET, "locks")["values"]] == ["Ingest", "Workflow"]
+    assert facet(VERSION, "license.name")["values"] == [{"value": "CC0", "count": 2}]
+    states = facet(VERSION, "versionState", mode="occurrences")["values"]
+    assert states == [{"value": "RELEASED", "count": 2}, {"value": "DRAFT", "count": 1}]
+
+
+def test_top_level_and_version_validation(client):
+    get = lambda block, field: client.get("/api/facet", params={"block": block, "field": field})  # noqa: E731
+    assert get(DATASET, "datasetVersion").status_code == 400  # an object
+    assert get(VERSION, "license").status_code == 400
+    assert get(VERSION, "metadataBlocks").status_code == 400
+    assert get(DATASET, "nope").status_code == 404
+    assert get(VERSION, "license.nope").status_code == 404
+    assert get(DATASET, "$publisher").status_code == 404
+
+
+def test_top_level_and_version_columns_and_filters(client):
+    body = {
+        "columns": [attr(DATASET, "publisher"), attr(VERSION, "license.name"), col("title")],
+    }
+    r = client.post("/api/table", json=body).json()
+    assert r["columns"] == ["id", "publisher", "license.name", "title"]
+    assert r["rows"] == [
+        ["pid:0", "DANS", "CC0", ""],
+        ["pid:1", "DANS", "CC0", ""],
+        ["pid:2", "Other", "", "=SUM(1)"],
+        ["pid:3", "", "", ""],
+    ]
+    locks = client.post("/api/table", json={"columns": [attr(DATASET, "locks")]}).json()
+    assert locks["rows"][0] == ["pid:0", "Ingest; Workflow"]
+
+    def matching(*filters):
+        r = filtered(client, list(filters), columns=[col("title")])
+        assert r.status_code == 200, r.text
+        return pids(r)
+
+    assert matching({**attr(DATASET, "publisher"), "values": ["DANS"]}) == ["pid:0", "pid:1"]
+    assert matching(attr(VERSION, "license.name")) == ["pid:0", "pid:1"]
+    assert matching({**attr(VERSION, "versionState"), "values": ["RELEASED"]}) == ["pid:0", "pid:2"]
+    assert matching(
+        {**attr(VERSION, "versionState"), "values": ["RELEASED"]},
+        {**attr(DATASET, "publisher"), "values": ["DANS"]},
+        files_col("label"),
+    ) == ["pid:0"]
+
+
+def test_id_columns_do_not_clash_with_the_dataset_id_column(client):
+    r = client.post(
+        "/api/table", json={"columns": [attr(DATASET, "id"), attr(VERSION, "id")]}
+    ).json()
+    assert r["columns"] == ["id", "dataset.id", "datasetVersion.id"]
+    assert r["rows"][0] == ["pid:0", "101", "201"]
+    assert r["rows"][3] == ["pid:3", "", ""]
+
+
+def test_top_level_pipeline_reproduces_the_export(client):
+    body = {
+        "columns": [attr(DATASET, "publisher"), attr(VERSION, "id")],
+        "filters": [{**attr(VERSION, "versionState"), "values": ["RELEASED"]}],
+    }
+    data = client.post("/api/table/pipeline", json=body).json()
+    docs = list(_collection().aggregate(data["pipeline"]))
+    assert docs == [
+        {"id": "pid:0", "publisher": "DANS", "datasetVersion_id": "201"},
+        {"id": "pid:2", "publisher": "Other", "datasetVersion_id": "203"},
+    ]
+    exported = list(csv.reader(client.post("/api/table/export", json=body).text.splitlines()))
     assert exported[1:] == [list(d.values()) for d in docs]

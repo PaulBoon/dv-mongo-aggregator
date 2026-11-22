@@ -12,11 +12,33 @@ Pipeline = list[dict[str, Any]]
 # Joins the values of a multi-valued field into one cell.
 ARRAY_SEPARATOR = "; "
 
-# Pseudo block name for the per-file attributes in ``datasetVersion.files``. It cannot
-# clash with a real metadata block (those are plain identifiers). For this section the
-# "field" is a dotted path of keys, e.g. ``dataFile.checksum.type``.
-FILES = "@files"
+# Pseudo block names for attributes that are not metadata fields. They cannot clash
+# with a real metadata block (those are plain identifiers). For these sections the
+# "field" is a dotted path of keys, e.g. ``dataFile.checksum.type`` or ``license.name``.
+DATASET = "@dataset"  # top-level attributes of the document
+VERSION = "@datasetVersion"  # attributes of ``datasetVersion``
+FILES = "@files"  # attributes of every object in ``datasetVersion.files``
 _DATASET_FILES = {"$ifNull": ["$datasetVersion.files", []]}
+
+
+class Section:
+    """Where the objects live whose attributes a pseudo block exposes."""
+
+    def __init__(self, root: Any, *, many: bool = False, hidden: tuple[str, ...] = ()):
+        self.root = root  # expression for the object (or array of objects) per dataset
+        self.many = many  # True: root is an array and every element is one object
+        self.hidden = hidden  # keys of the root object not listed (shown elsewhere)
+
+
+SECTIONS = {
+    DATASET: Section("$$ROOT", hidden=("_id", "datasetVersion")),
+    VERSION: Section("$datasetVersion", hidden=("metadataBlocks", "files")),
+    FILES: Section(_DATASET_FILES, many=True),
+}
+
+
+def is_section(block: str) -> bool:
+    return block in SECTIONS
 
 BLOCKS_PATH = "$datasetVersion.metadataBlocks"
 
@@ -119,10 +141,6 @@ def children(block: str, field: str) -> Pipeline:
     ]
 
 
-def files_path(field: str) -> list[str]:
-    return field.split(".")
-
-
 def _navigate(root: Any, path: list[str]) -> Any:
     """Follow ``path`` through nested objects; anything that is not an object gives null."""
     expr = root
@@ -142,21 +160,50 @@ def _navigate(root: Any, path: list[str]) -> Any:
     return expr
 
 
+def section_path(field: str) -> list[str]:
+    return field.split(".")
+
+
 def _file_values(file: Any, path: list[str]) -> dict[str, Any]:
-    """Values (always a list) at ``path`` inside one file object."""
+    """Values (always a list) at ``path`` inside one object."""
     return _array_or_empty(_navigate(file, path))
 
 
-def files_fields(parent: list[str]) -> Pipeline:
-    """Attributes found under ``parent`` in the file objects, counted once per dataset."""
+def _section_values(section: Section, path: list[str]) -> dict[str, Any]:
+    """Values at ``path`` of a one-object-per-dataset section (always a list)."""
+    return _file_values(section.root, path)
+
+
+def _section_value_stages(section: Section, path: list[str]) -> Pipeline:
+    """One document per dataset with ``v`` = array of the values at ``path``."""
+    if section.many:
+        return [
+            {"$project": {"f": section.root}},
+            {"$unwind": "$f"},
+            {"$project": {"v": _file_values("$f", path)}},
+        ]
+    return [{"$project": {"v": _section_values(section, path)}}]
+
+
+def section_fields(block: str, parent: list[str]) -> Pipeline:
+    """Attributes found under ``parent`` in the section's objects, counted once per dataset."""
+    section = SECTIONS[block]
+    if section.many:
+        stages: Pipeline = [
+            {"$project": {"f": section.root}},
+            {"$unwind": "$f"},
+            {"$project": {"o": _navigate("$f", parent)}},
+        ]
+    else:
+        stages = [{"$project": {"o": _navigate(section.root, parent)}}]
+    hidden = [] if parent else [{"$match": {"kv.k": {"$nin": list(section.hidden)}}}]
     return [
-        {"$project": {"f": _DATASET_FILES}},
-        {"$unwind": "$f"},
-        {"$project": {"o": _navigate("$f", parent)}},
+        *stages,
         {"$match": {"o": {"$type": "object"}}},
         {"$project": {"kv": {"$objectToArray": "$o"}}},
         {"$unwind": "$kv"},
         {"$match": {"kv.v": {"$ne": None}}},
+        *hidden,
         {"$group": {"_id": {"d": "$_id", "k": "$kv.k"}, "t": {"$first": {"$type": "$kv.v"}}}},
         {"$group": {"_id": "$_id.k", "count": {"$sum": 1}, "type": {"$first": "$t"}}},
         {"$sort": {"count": -1, "_id": 1}},
@@ -164,12 +211,19 @@ def files_fields(parent: list[str]) -> Pipeline:
     ]
 
 
-def files_meta(path: list[str]) -> Pipeline:
-    """BSON type of the first value found at ``path`` in any file object."""
+def section_meta(block: str, path: list[str]) -> Pipeline:
+    """BSON type of the first value found at ``path`` in any of the section's objects."""
+    section = SECTIONS[block]
+    if section.many:
+        stages: Pipeline = [
+            {"$project": {"f": section.root}},
+            {"$unwind": "$f"},
+            {"$project": {"v": _navigate("$f", path)}},
+        ]
+    else:
+        stages = [{"$project": {"v": _navigate(section.root, path)}}]
     return [
-        {"$project": {"f": _DATASET_FILES}},
-        {"$unwind": "$f"},
-        {"$project": {"v": _navigate("$f", path)}},
+        *stages,
         {"$match": {"v": {"$ne": None}}},
         {"$limit": 1},
         {"$project": {"_id": 0, "type": {"$type": "$v"}}},
@@ -201,12 +255,8 @@ def field_meta(block: str, field: str, child: str | None = None) -> Pipeline:
 
 def _value_stages(block: str, field: str, child: str | None) -> Pipeline:
     """One document per value occurrence: ``{_id: <dataset id>, v: <value>}``."""
-    if block == FILES:
-        stages = [
-            {"$project": {"f": _DATASET_FILES}},
-            {"$unwind": "$f"},
-            {"$project": {"v": _file_values("$f", files_path(field))}},
-        ]
+    if is_section(block):
+        stages = _section_value_stages(SECTIONS[block], section_path(field))
     elif child is None:
         stages = [
             *_field_stages(block, field),
@@ -331,16 +381,19 @@ def _has_value(values: Any, accepted: tuple[str, ...]) -> dict[str, Any]:
 
 def _filter_condition(f: Filter) -> dict[str, Any]:
     block, field, child, accepted = f
-    if block == FILES:
-        # True when at least one file of the dataset matches.
-        per_file = {
+    if is_section(block):
+        section, path = SECTIONS[block], section_path(field)
+        if not section.many:
+            return _has_value(_section_values(section, path), accepted)
+        # True when at least one of the objects (files) of the dataset matches.
+        per_object = {
             "$map": {
-                "input": _DATASET_FILES,
+                "input": section.root,
                 "as": "file",
-                "in": _has_value(_file_values("$$file", files_path(field)), accepted),
+                "in": _has_value(_file_values("$$file", path), accepted),
             }
         }
-        return {"$anyElementTrue": [per_file]}
+        return {"$anyElementTrue": [per_object]}
     return _has_value(_column_values(block, field, child), accepted)
 
 
@@ -375,17 +428,21 @@ def _join_values(values: Any, separator: str) -> dict[str, Any]:
 
 def _cell(block: str, field: str, child: str | None, separator: str) -> dict[str, Any]:
     """One table cell: all values of the column joined into a string."""
-    if block == FILES:
-        # Join per file first: joining the already joined parts gives the same text
-        # and avoids building one huge array for datasets with thousands of files.
-        per_file = {
-            "$map": {
-                "input": _DATASET_FILES,
-                "as": "file",
-                "in": _join_values(_file_values("$$file", files_path(field)), separator),
+    if is_section(block):
+        section, path = SECTIONS[block], section_path(field)
+        if section.many:
+            # Join per object (file) first: joining the already joined parts gives the
+            # same text and avoids one huge array for datasets with thousands of files.
+            per_object = {
+                "$map": {
+                    "input": section.root,
+                    "as": "file",
+                    "in": _join_values(_file_values("$$file", path), separator),
+                }
             }
-        }
-        joined = _join_values(per_file, separator)
+            joined = _join_values(per_object, separator)
+        else:
+            joined = _join_values(_section_values(section, path), separator)
     else:
         joined = _join_values(_column_values(block, field, child), separator)
     return {"$ifNull": [joined, ""]}

@@ -43,10 +43,10 @@ def _value_type(bson_type: str) -> str:
 def _require_leaf(
     coll: Collection, block: str, field: str, child: str | None
 ) -> dict:
-    if block == pipelines.FILES:
+    if pipelines.is_section(block):
         if child is not None:
-            raise HTTPException(400, "File attributes are addressed by one dotted path")
-        found = _run(coll, pipelines.files_meta(pipelines.files_path(field)))
+            raise HTTPException(400, "Attributes are addressed by one dotted path")
+        found = _run(coll, pipelines.section_meta(block, pipelines.section_path(field)))
         if not found:
             raise HTTPException(404, "Field not found")
         if found[0]["type"] == "object":
@@ -90,8 +90,8 @@ def get_blocks(coll: Coll):
 
 @app.get("/api/fields")
 def get_fields(coll: Coll, block: Name, parent: Name | None = None):
-    if block == pipelines.FILES:
-        parent_path = pipelines.files_path(parent) if parent else []
+    if pipelines.is_section(block):
+        parent_path = pipelines.section_path(parent) if parent else []
         return {
             "fields": [
                 {
@@ -101,7 +101,7 @@ def get_fields(coll: Coll, block: Name, parent: Name | None = None):
                     "multiple": item["type"] == "array",
                     "valueType": _value_type(item["type"]),
                 }
-                for item in _run(coll, pipelines.files_fields(parent_path))
+                for item in _run(coll, pipelines.section_fields(block, parent_path))
             ]
         }
     pipeline = (
@@ -232,10 +232,13 @@ class PreviewRequest(TableRequest):
 
 
 def _headers(columns: list[Column]) -> list[str]:
-    """``field`` / ``field.child``; block-qualified only where that would clash."""
+    """``field`` / ``field.child``; block-qualified where that would clash.
+
+    ``id`` is also qualified, because the first CSV column is the dataset id.
+    """
     short = [".".join(p for p in (c.field, c.child) if p) for c in columns]
     return [
-        f"{c.block.removeprefix('@')}.{s}" if short.count(s) > 1 else s
+        f"{c.block.removeprefix('@')}.{s}" if short.count(s) > 1 or s == "id" else s
         for c, s in zip(columns, short)
     ]
 

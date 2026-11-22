@@ -93,10 +93,15 @@ function pipelineView(key, fetchPipeline) {
   return { toggle, box, refresh };
 }
 
-const FILES = "@files"; // pseudo block for the per-file attributes (see pipelines.py)
+// Pseudo blocks for attributes that are not metadata fields (see pipelines.py).
+const SECTIONS = {
+  "@dataset": { label: "dataset", title: "dataset (top-level attributes)", tip: "Datasets that have this attribute" },
+  "@datasetVersion": { label: "datasetVersion", title: "datasetVersion attributes", tip: "Datasets that have this attribute" },
+  "@files": { label: "files", title: "files (per-file attributes)", tip: "Datasets with at least one file that has this attribute" },
+};
 
 function pathLabel({ block, field, child }) {
-  if (block === FILES) return ["files", ...field.split(".")].join(" › ");
+  if (block in SECTIONS) return [SECTIONS[block].label, ...field.split(".")].join(" › ");
   return [block, field, child].filter(Boolean).join(" › ");
 }
 
@@ -174,36 +179,48 @@ function fieldNodes(items, block, parent) {
   });
 }
 
-const FILES_TIP = "Datasets with at least one file that has this attribute";
-
-// Attributes of the file objects; `parentField` is the dotted path of the object being expanded.
-function filesNodes(items, parentField) {
+// Attributes of a section; `parentField` is the dotted path of the object being expanded.
+function sectionNodes(block, items, parentField) {
   return items.map((f) => {
     const field = parentField ? `${parentField}.${f.name}` : f.name;
     const load = f.typeClass === "compound"
-      ? async () => filesNodes((await api("/api/fields", { block: FILES, parent: field })).fields, field)
+      ? async () => sectionNodes(block, (await api("/api/fields", { block, parent: field })).fields, field)
       : null;
-    return makeNode(f.name, f.count, f.valueType, { block: FILES, field }, load, FILES_TIP);
+    return makeNode(f.name, f.count, f.valueType, { block, field }, load, SECTIONS[block].tip);
   });
 }
 
-// Built immediately; the slower files scan fills the list in afterwards.
-function filesSection() {
+// A titled tree section. Built immediately; its attributes fill in as soon as they arrive
+// (the files scan in particular takes a moment).
+function attributeSection(block) {
+  const { title, tip } = SECTIONS[block];
   const list = el("ul", {}, el("li", { className: "muted", textContent: "Loading…" }));
-  api("/api/fields", { block: FILES })
+  api("/api/fields", { block })
     .then(({ fields }) => {
       list.replaceChildren(...(fields.length
-        ? filesNodes(fields, null)
-        : [el("li", { className: "muted", textContent: "No file attributes found" })]));
+        ? sectionNodes(block, fields, null)
+        : [el("li", { className: "muted", textContent: "No attributes found" })]));
     })
     .catch((e) => list.replaceChildren(el("li", { className: "error", textContent: e.message })));
-  return el("div", { className: "tree-section" },
-    el("hr", { className: "tree-divider" }),
-    el("div", { className: "section-title", title: FILES_TIP, textContent: "files (per-file attributes)" }),
-    list);
+  return treeSection(title, tip, list);
+}
+
+function treeSection(title, tip, list) {
+  const twisty = el("span", { className: "twisty", textContent: "▾" });
+  const heading = el("div", { className: "section-title", title: `${tip}. Click to collapse or expand.` },
+    twisty, el("span", { textContent: title }));
+  heading.addEventListener("click", () => {
+    list.hidden = !list.hidden;
+    twisty.textContent = list.hidden ? "▸" : "▾";
+  });
+  return el("div", { className: "tree-section" }, heading, list);
 }
 
 async function loadTree() {
+  // Start the attribute sections right away so they load in parallel with the blocks.
+  const dataset = attributeSection("@dataset");
+  const version = attributeSection("@datasetVersion");
+  const files = attributeSection("@files");
   const data = await api("/api/blocks");
   document.getElementById("total").textContent = `${fmt.format(data.total)} datasets`;
   const nodes = data.blocks.map((b) =>
@@ -211,7 +228,9 @@ async function loadTree() {
       fieldNodes((await api("/api/fields", { block: b.name })).fields, b.name, null)
     )
   );
-  tree.replaceChildren(el("ul", {}, ...nodes), filesSection());
+  const blocks = treeSection("metadataBlocks", "Datasets that have this metadata block", el("ul", {}, ...nodes));
+  const sections = [dataset, version, blocks, files];
+  tree.replaceChildren(...sections.flatMap((s, i) => (i ? [el("hr", { className: "tree-divider" }), s] : [s])));
 }
 
 function exportUrl({ block, field, child }) {

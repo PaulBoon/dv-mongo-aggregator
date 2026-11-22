@@ -14,8 +14,13 @@ See [DESIGN.md](DESIGN.md) for the architecture.
 
 **Explore**
 
-- **Tree:** metadata blocks are listed with dataset counts. Fields load on demand when you expand a block, and compound fields such as `author` expand into their children.
-- **Files section:** below a divider, the tree lists the attributes of the file objects in `datasetVersion.files` (`label`, `restricted`, `categories`, and the nested `dataFile` with `contentType`, `filesize`, `checksum › type`, …). Nested objects expand like compound fields, and each attribute shows its type (string, number, boolean, array). The count is the number of datasets with at least one file that has the attribute. Facets, columns, filters and the pipeline view work for file attributes just like for metadata fields (see [File attributes](#file-attributes)).
+- **Tree:** the tree has four sections, separated by dividers, each with a collapsible title:
+  1. **dataset:** the top-level attributes of each document (`id`, `identifier`, `persistentUrl`, `publisher`, `locks`, …).
+  2. **datasetVersion:** the attributes of `datasetVersion` (`versionState`, `releaseTime`, `termsOfUse`, the nested `license` with `name`, `uri`, …).
+  3. **metadataBlocks:** the metadata blocks with dataset counts. Fields load on demand when you expand a block, and compound fields such as `author` expand into their children.
+  4. **files:** the attributes of the file objects in `datasetVersion.files` (`label`, `restricted`, `categories`, and the nested `dataFile` with `contentType`, `filesize`, `checksum › type`, …).
+
+  In sections 1, 2 and 4, nested objects expand like compound fields and each attribute shows its type (string, number, boolean, array). The count is the number of datasets that have the attribute (for files: with at least one file that has it). Facets, columns, filters and the pipeline view work for these attributes just like for metadata fields (see [Dataset, version and file attributes](#dataset-version-and-file-attributes)).
 - **Facets:** selecting a field shows its distinct values and counts, top 10 first, with "Show 10 more" and "Show all". The header shows the number of distinct values and how many datasets have or lack the field.
 - **Counting:** a dropdown switches between counting datasets (default, like search facets) and counting every occurrence. Single and array values, and single-object and array compounds, are handled alike.
 - **Export CSV:** downloads the full facet for a field (`value,count`), highest count first.
@@ -59,14 +64,16 @@ Settings (environment variables; defaults are the values listed below):
 - Attribute names that contain a `.` cannot be addressed in the files section, because the path is dotted.
 - Both CSV exports neutralise spreadsheet formulas. Text that merely starts with `-` or `+` but is not a plain number (for example a file name like `-1.git`) also gets the `'` prefix.
 
-## File attributes
+## Dataset, version and file attributes
 
-The per-file attributes in `datasetVersion.files` use the same facet, column, filter and pipeline endpoints as the metadata fields, with two conventions:
+The top-level attributes, the `datasetVersion` attributes and the per-file attributes use the same facet, column, filter and pipeline endpoints as the metadata fields, with these conventions:
 
-- The `block` is the reserved name `@files` (it cannot clash with a real metadata block), and `field` is a dotted path of keys, for example `dataFile.contentType` or `dataFile.checksum.type`. `child` is not used. In the UI these show as `files › dataFile › contentType`.
-- Counting: "count datasets" counts datasets with at least one file having the value; "count occurrences" counts files (and every element of an array such as `categories`).
-- Columns: all files of a dataset are joined into one cell, in file order and including duplicates, so `label` and `dataFile.contentType` line up file by file.
-- Filters: a dataset matches when at least one of its files has a value (or one of the listed values). Each filter is checked on its own, so different files may satisfy different filters; they do not have to be the same file.
+- The `block` is a reserved name that cannot clash with a real metadata block: `@dataset` (top-level attributes of the document), `@datasetVersion` (attributes of `datasetVersion`) or `@files` (attributes of every object in `datasetVersion.files`). The `field` is a dotted path of keys, for example `publisher`, `license.name` or `dataFile.checksum.type`. `child` is not used. In the UI these show as `dataset › publisher`, `datasetVersion › license › name` and `files › dataFile › checksum › type`.
+- Not listed in the tree: `_id`, and `datasetVersion` itself under `@dataset`; `metadataBlocks` and `files` under `@datasetVersion` (they have their own sections).
+- Counting: "count datasets" counts datasets having the value; "count occurrences" counts every value, which for files means per file (and every element of an array such as `categories` or `locks`).
+- Columns: values of a dataset are joined into one cell. For files, all files are joined in file order, including duplicates, so `label` and `dataFile.contentType` line up file by file.
+- Column headers: `field`, or `section.field` when two columns would otherwise get the same header. `id` is always qualified (for example `dataset.id`), because the first CSV column is the dataset id.
+- Filters: a dataset matches when it has a value (or one of the listed values). For files, at least one file must match. Each filter is checked on its own, so different files may satisfy different filters; they do not have to be the same file.
 
 ## How the aggregate table is built
 
@@ -82,7 +89,7 @@ The per-file attributes in `datasetVersion.files` use the same facet, column, fi
 |---|---|---|
 | GET | `/api/status` | MongoDB connection: `{uri, database, collection, connected, error?}` |
 | GET | `/api/blocks` | blocks with dataset counts |
-| GET | `/api/fields?block=…[&parent=…]` | fields of a block, or children of a compound; with `block=@files`, the attributes of the file objects (`parent` is a dotted path such as `dataFile.checksum`) |
+| GET | `/api/fields?block=…[&parent=…]` | fields of a block, or children of a compound; with `block=@dataset`, `@datasetVersion` or `@files`, the attributes of those objects (`parent` is a dotted path such as `license` or `dataFile.checksum`) |
 | GET | `/api/facet?block=…&field=…[&child=…&limit=&offset=&mode=]` | values and counts plus totals |
 | GET | `/api/facet/export?block=…&field=…[&child=…&mode=]` | full facet as CSV |
 | GET | `/api/facet/pipeline?block=…&field=…[&child=…&mode=]` | the pipeline behind the full facet: `{database, collection, pipeline}` |
