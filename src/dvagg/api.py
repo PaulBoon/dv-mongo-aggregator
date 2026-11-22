@@ -33,9 +33,25 @@ def _run(coll: Collection, pipeline: pipelines.Pipeline) -> list[dict]:
     )
 
 
+_VALUE_TYPES = {"int": "number", "long": "number", "double": "number", "decimal": "number", "bool": "boolean"}
+
+
+def _value_type(bson_type: str) -> str:
+    return _VALUE_TYPES.get(bson_type, bson_type)
+
+
 def _require_leaf(
     coll: Collection, block: str, field: str, child: str | None
 ) -> dict:
+    if block == pipelines.FILES:
+        if child is not None:
+            raise HTTPException(400, "File attributes are addressed by one dotted path")
+        found = _run(coll, pipelines.files_meta(pipelines.files_path(field)))
+        if not found:
+            raise HTTPException(404, "Field not found")
+        if found[0]["type"] == "object":
+            raise HTTPException(400, "Object attribute has no values; select one of its attributes")
+        return {"typeClass": "primitive", "multiple": found[0]["type"] == "array"}
     meta = _run(coll, pipelines.field_meta(block, field, child))
     if not meta:
         raise HTTPException(404, "Field not found")
@@ -74,6 +90,20 @@ def get_blocks(coll: Coll):
 
 @app.get("/api/fields")
 def get_fields(coll: Coll, block: Name, parent: Name | None = None):
+    if block == pipelines.FILES:
+        parent_path = pipelines.files_path(parent) if parent else []
+        return {
+            "fields": [
+                {
+                    "name": item["name"],
+                    "count": item["count"],
+                    "typeClass": "compound" if item["type"] == "object" else "primitive",
+                    "multiple": item["type"] == "array",
+                    "valueType": _value_type(item["type"]),
+                }
+                for item in _run(coll, pipelines.files_fields(parent_path))
+            ]
+        }
     pipeline = (
         pipelines.fields(block) if parent is None else pipelines.children(block, parent)
     )
@@ -205,7 +235,8 @@ def _headers(columns: list[Column]) -> list[str]:
     """``field`` / ``field.child``; block-qualified only where that would clash."""
     short = [".".join(p for p in (c.field, c.child) if p) for c in columns]
     return [
-        f"{c.block}.{s}" if short.count(s) > 1 else s for c, s in zip(columns, short)
+        f"{c.block.removeprefix('@')}.{s}" if short.count(s) > 1 else s
+        for c, s in zip(columns, short)
     ]
 
 

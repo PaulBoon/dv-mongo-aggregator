@@ -15,6 +15,7 @@ See [DESIGN.md](DESIGN.md) for the architecture.
 **Explore**
 
 - **Tree:** metadata blocks are listed with dataset counts. Fields load on demand when you expand a block, and compound fields such as `author` expand into their children.
+- **Files section:** below a divider, the tree lists the attributes of the file objects in `datasetVersion.files` (`label`, `restricted`, `categories`, and the nested `dataFile` with `contentType`, `filesize`, `checksum › type`, …). Nested objects expand like compound fields, and each attribute shows its type (string, number, boolean, array). The count is the number of datasets with at least one file that has the attribute. Facets, columns, filters and the pipeline view work for file attributes just like for metadata fields (see [File attributes](#file-attributes)).
 - **Facets:** selecting a field shows its distinct values and counts, top 10 first, with "Show 10 more" and "Show all". The header shows the number of distinct values and how many datasets have or lack the field.
 - **Counting:** a dropdown switches between counting datasets (default, like search facets) and counting every occurrence. Single and array values, and single-object and array compounds, are handled alike.
 - **Export CSV:** downloads the full facet for a field (`value,count`), highest count first.
@@ -52,11 +53,20 @@ Settings (environment variables; defaults are the values listed below):
 ## Behaviour and limitations
 
 - Block and field names from the browser are never used as operators or paths in the MongoDB query, so a name like `$citation` just returns a 404.
-- Selecting a compound field itself returns an error asking for one of its children.
+- Selecting a compound field or an object attribute itself returns an error asking for one of its children.
 - Tests create a temporary `dvagg_test` database on the local MongoDB and drop it afterwards; they skip if MongoDB is not running.
-- Only `metadataBlocks` are explored; the `files` section is not covered yet.
-- Flattening is per column, so columns from the same compound (for example `authorName` and `authorAffiliation`) are not row-aligned: an author without an affiliation leaves a gap in the joined list.
-- Both CSV exports neutralise spreadsheet formulas. Text that merely starts with `-` or `+` but is not a plain number (for example `-abc`) also gets the `'` prefix.
+- Flattening is per column, so columns from the same compound (for example `authorName` and `authorAffiliation`) are not row-aligned: an author without an affiliation leaves a gap in the joined list. File columns are aligned in practice only when every file has the attribute (for example `label` and `dataFile.contentType`).
+- Attribute names that contain a `.` cannot be addressed in the files section, because the path is dotted.
+- Both CSV exports neutralise spreadsheet formulas. Text that merely starts with `-` or `+` but is not a plain number (for example a file name like `-1.git`) also gets the `'` prefix.
+
+## File attributes
+
+The per-file attributes in `datasetVersion.files` use the same facet, column, filter and pipeline endpoints as the metadata fields, with two conventions:
+
+- The `block` is the reserved name `@files` (it cannot clash with a real metadata block), and `field` is a dotted path of keys, for example `dataFile.contentType` or `dataFile.checksum.type`. `child` is not used. In the UI these show as `files › dataFile › contentType`.
+- Counting: "count datasets" counts datasets with at least one file having the value; "count occurrences" counts files (and every element of an array such as `categories`).
+- Columns: all files of a dataset are joined into one cell, in file order and including duplicates, so `label` and `dataFile.contentType` line up file by file.
+- Filters: a dataset matches when at least one of its files has a value (or one of the listed values). Each filter is checked on its own, so different files may satisfy different filters; they do not have to be the same file.
 
 ## How the aggregate table is built
 
@@ -72,7 +82,7 @@ Settings (environment variables; defaults are the values listed below):
 |---|---|---|
 | GET | `/api/status` | MongoDB connection: `{uri, database, collection, connected, error?}` |
 | GET | `/api/blocks` | blocks with dataset counts |
-| GET | `/api/fields?block=…[&parent=…]` | fields of a block, or children of a compound |
+| GET | `/api/fields?block=…[&parent=…]` | fields of a block, or children of a compound; with `block=@files`, the attributes of the file objects (`parent` is a dotted path such as `dataFile.checksum`) |
 | GET | `/api/facet?block=…&field=…[&child=…&limit=&offset=&mode=]` | values and counts plus totals |
 | GET | `/api/facet/export?block=…&field=…[&child=…&mode=]` | full facet as CSV |
 | GET | `/api/facet/pipeline?block=…&field=…[&child=…&mode=]` | the pipeline behind the full facet: `{database, collection, pipeline}` |
@@ -90,7 +100,7 @@ Both the facet view (Explore) and the Aggregate tab have a **Show pipeline** but
 The pipeline is the one the app runs, not an approximation:
 
 - **Facet:** the full list of values with their counts (`_id` is the value), highest count first. It is what Export CSV uses, so it has no 10-value limit.
-- **Aggregate table:** all matching datasets, with the filters, the joined cells and the persistent ID as `id`. It has no paging, so add a `$limit` stage when you only want a few rows. Its output matches the CSV export row by row.
+- **Aggregate table:** all matching datasets, with the filters, the joined cells and the persistent ID as `id`. It has no paging, so add a `$limit` stage when you only want a few rows. Its output matches the CSV export row by row; the only difference is that the export prefixes formula-like cells with `'`.
 - The pipeline only uses plain JSON, so it also works in `mongosh` with `db.docs.aggregate(<pipeline>)`.
 
 ## Code layout

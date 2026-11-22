@@ -38,10 +38,28 @@ def author(name, affiliation=None):
     return obj
 
 
-def doc(citation_fields, **other_blocks):
+def doc(citation_fields, files=None, **other_blocks):
     blocks = {"citation": {"fields": citation_fields}}
     blocks.update({k: {"fields": v} for k, v in other_blocks.items()})
-    return {"datasetVersion": {"metadataBlocks": blocks}}
+    dataset_version = {"metadataBlocks": blocks}
+    if files is not None:
+        dataset_version["files"] = files
+    return {"datasetVersion": dataset_version}
+
+
+def file(label, content_type, size, restricted=False, categories=None, md5=None):
+    result = {
+        "label": label,
+        "restricted": restricted,
+        "dataFile": {
+            "contentType": content_type,
+            "filesize": size,
+            "checksum": {"type": "MD5", "value": md5 or f"md5-{label}"},
+        },
+    }
+    if categories:
+        result["categories"] = categories
+    return result
 
 
 DOCS = [
@@ -50,10 +68,18 @@ DOCS = [
             cv("language", ["English", "Dutch"]),
             compound("author", [author("A", "UvA"), author("B", "UvA")]),
         ],
+        files=[
+            file("a.txt", "text/plain", 10, categories=["Data", "Code"]),
+            file("b.csv", "text/csv", 20, restricted=True),
+            file("d.txt", "text/plain", 30),
+        ],
         geospatial=[prim("country", "NL"), prim("title", "geo title")],
     ),
-    doc([cv("language", ["English"]), compound("author", [author("C")])]),
-    doc([cv("language", "Dutch"), prim("title", "=SUM(1)")]),
+    doc(
+        [cv("language", ["English"]), compound("author", [author("C")])],
+        files=[file("c.txt", "text/plain", 5)],
+    ),
+    doc([cv("language", "Dutch"), prim("title", "=SUM(1)")], files=[]),
     {"datasetVersion": {}},  # no metadata blocks at all
 ]
 
@@ -354,3 +380,139 @@ def test_ui_files_must_be_revalidated_by_browsers(client):
         r = client.get(url)
         assert r.status_code == 200
         assert r.headers["cache-control"] == "no-cache"
+
+
+FILES = "@files"
+
+
+def files_col(path):
+    return {"block": FILES, "field": path}
+
+
+def test_files_attributes_are_discovered_per_level(client):
+    def fields(parent=None):
+        params = {"block": FILES, **({"parent": parent} if parent else {})}
+        return {f["name"]: f for f in client.get("/api/fields", params=params).json()["fields"]}
+
+    top = fields()
+    # counted once per dataset: 2 datasets have files
+    assert {k: v["count"] for k, v in top.items()} == {
+        "label": 2, "restricted": 2, "dataFile": 2, "categories": 1,
+    }
+    assert top["dataFile"]["typeClass"] == "compound"
+    assert top["restricted"]["valueType"] == "boolean"
+    assert top["categories"]["multiple"] is True
+    assert top["label"]["typeClass"] == "primitive"
+
+    data_file = fields("dataFile")
+    assert data_file["filesize"]["valueType"] == "number"
+    assert data_file["checksum"]["typeClass"] == "compound"
+    assert set(fields("dataFile.checksum")) == {"type", "value"}
+    assert fields("label") == {}  # not an object
+    assert fields("nope") == {}
+
+
+def test_files_facet_counts_datasets_or_occurrences(client):
+    params = {"block": FILES, "field": "dataFile.contentType"}
+    by_dataset = client.get("/api/facet", params=params).json()
+    by_file = client.get("/api/facet", params={**params, "mode": "occurrences"}).json()
+    assert by_dataset["values"] == [
+        {"value": "text/plain", "count": 2},
+        {"value": "text/csv", "count": 1},
+    ]
+    assert by_file["values"] == [
+        {"value": "text/plain", "count": 3},
+        {"value": "text/csv", "count": 1},
+    ]
+    assert by_dataset["datasetsWithValue"] == 2
+    assert by_dataset["datasetsWithoutValue"] == 2
+
+
+def test_files_facet_handles_arrays_booleans_and_numbers(client):
+    def values(field):
+        r = client.get("/api/facet", params={"block": FILES, "field": field}).json()
+        return {v["value"]: v["count"] for v in r["values"]}
+
+    assert values("categories") == {"Code": 1, "Data": 1}
+    assert values("restricted") == {False: 2, True: 1}
+    assert values("dataFile.filesize") == {10: 1, 20: 1, 30: 1, 5: 1}
+
+
+def test_files_facet_errors(client):
+    get = lambda **p: client.get("/api/facet", params={"block": FILES, **p})  # noqa: E731
+    assert get(field="nope").status_code == 404
+    assert get(field="dataFile.nope").status_code == 404
+    assert get(field="label.deeper").status_code == 404
+    assert get(field="dataFile").status_code == 400
+    assert get(field="dataFile.checksum").status_code == 400
+    assert get(field="label", child="x").status_code == 400
+    assert get(field="$label").status_code == 404
+    assert get(field="").status_code == 422
+
+
+def test_files_columns_join_all_files_of_a_dataset(client):
+    r = client.post(
+        "/api/table",
+        json={"columns": [files_col("label"), files_col("dataFile.contentType"), files_col("categories")]},
+    ).json()
+    assert r["columns"] == ["id", "label", "dataFile.contentType", "categories"]
+    assert r["rows"] == [
+        ["pid:0", "a.txt; b.csv; d.txt", "text/plain; text/csv; text/plain", "Data; Code"],
+        ["pid:1", "c.txt", "text/plain", ""],
+        ["pid:2", "", "", ""],
+        ["pid:3", "", "", ""],
+    ]
+
+
+def test_files_headers_are_qualified_without_the_marker_on_clash(client):
+    r = client.post(
+        "/api/table", json={"columns": [col("title"), files_col("title"), files_col("label")]}
+    )
+    assert r.status_code == 404  # no file has a "title"
+    r = client.post(
+        "/api/table", json={"columns": [files_col("label"), {"block": "geospatial", "field": "title"}]}
+    ).json()
+    assert r["columns"] == ["id", "label", "title"]
+
+
+def test_files_filters_need_at_least_one_matching_file(client):
+    def matching(*filters):
+        r = filtered(client, list(filters), columns=[col("title")])
+        assert r.status_code == 200, r.text
+        return pids(r)
+
+    assert matching(files_col("label")) == ["pid:0", "pid:1"]
+    assert matching({**files_col("dataFile.contentType"), "values": ["text/csv"]}) == ["pid:0"]
+    assert matching({**files_col("restricted"), "values": ["true"]}) == ["pid:0"]
+    assert matching({**files_col("dataFile.filesize"), "values": ["5"]}) == ["pid:1"]
+    assert matching({**files_col("categories"), "values": ["Code", "Nope"]}) == ["pid:0"]
+    assert matching({**files_col("label"), "values": ["a.txt", "c.txt"]}) == ["pid:0", "pid:1"]
+    # all filters must match, and a filter can mix metadata and file attributes
+    assert matching(files_col("label"), {**col("language"), "values": ["Dutch"]}) == ["pid:0"]
+    # each filter is checked on its own: different files may satisfy different filters
+    both = [
+        {**files_col("dataFile.contentType"), "values": ["text/csv"]},
+        {**files_col("dataFile.filesize"), "values": ["10"]},
+    ]
+    assert matching(*both) == ["pid:0"]
+    assert matching(
+        {**files_col("dataFile.contentType"), "values": ["text/csv"]},
+        {**files_col("dataFile.filesize"), "values": ["5"]},
+    ) == []
+
+
+def test_files_pipeline_reproduces_the_export(client):
+    body = {
+        "columns": [files_col("label"), files_col("dataFile.checksum.value")],
+        "filters": [{**files_col("dataFile.contentType"), "values": ["text/plain"]}],
+    }
+    data = client.post("/api/table/pipeline", json=body).json()
+    docs = list(_collection().aggregate(data["pipeline"]))
+    assert docs == [
+        {"id": "pid:0", "label": "a.txt; b.csv; d.txt",
+         "dataFile_checksum_value": "md5-a.txt; md5-b.csv; md5-d.txt"},
+        {"id": "pid:1", "label": "c.txt", "dataFile_checksum_value": "md5-c.txt"},
+    ]
+    exported = list(csv.reader(client.post("/api/table/export", json=body).text.splitlines()))
+    assert exported[0] == ["id", "label", "dataFile.checksum.value"]
+    assert exported[1:] == [list(d.values()) for d in docs]

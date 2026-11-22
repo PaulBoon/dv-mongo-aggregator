@@ -12,6 +12,12 @@ Pipeline = list[dict[str, Any]]
 # Joins the values of a multi-valued field into one cell.
 ARRAY_SEPARATOR = "; "
 
+# Pseudo block name for the per-file attributes in ``datasetVersion.files``. It cannot
+# clash with a real metadata block (those are plain identifiers). For this section the
+# "field" is a dotted path of keys, e.g. ``dataFile.checksum.type``.
+FILES = "@files"
+_DATASET_FILES = {"$ifNull": ["$datasetVersion.files", []]}
+
 BLOCKS_PATH = "$datasetVersion.metadataBlocks"
 
 
@@ -113,6 +119,63 @@ def children(block: str, field: str) -> Pipeline:
     ]
 
 
+def files_path(field: str) -> list[str]:
+    return field.split(".")
+
+
+def _navigate(root: Any, path: list[str]) -> Any:
+    """Follow ``path`` through nested objects; anything that is not an object gives null."""
+    expr = root
+    for key in path:
+        expr = {
+            "$let": {
+                "vars": {"o": expr},
+                "in": {
+                    "$cond": [
+                        {"$eq": [{"$type": "$$o"}, "object"]},
+                        {"$getField": {"field": {"$literal": key}, "input": "$$o"}},
+                        None,
+                    ]
+                },
+            }
+        }
+    return expr
+
+
+def _file_values(file: Any, path: list[str]) -> dict[str, Any]:
+    """Values (always a list) at ``path`` inside one file object."""
+    return _array_or_empty(_navigate(file, path))
+
+
+def files_fields(parent: list[str]) -> Pipeline:
+    """Attributes found under ``parent`` in the file objects, counted once per dataset."""
+    return [
+        {"$project": {"f": _DATASET_FILES}},
+        {"$unwind": "$f"},
+        {"$project": {"o": _navigate("$f", parent)}},
+        {"$match": {"o": {"$type": "object"}}},
+        {"$project": {"kv": {"$objectToArray": "$o"}}},
+        {"$unwind": "$kv"},
+        {"$match": {"kv.v": {"$ne": None}}},
+        {"$group": {"_id": {"d": "$_id", "k": "$kv.k"}, "t": {"$first": {"$type": "$kv.v"}}}},
+        {"$group": {"_id": "$_id.k", "count": {"$sum": 1}, "type": {"$first": "$t"}}},
+        {"$sort": {"count": -1, "_id": 1}},
+        {"$project": {"_id": 0, "name": "$_id", "count": 1, "type": 1}},
+    ]
+
+
+def files_meta(path: list[str]) -> Pipeline:
+    """BSON type of the first value found at ``path`` in any file object."""
+    return [
+        {"$project": {"f": _DATASET_FILES}},
+        {"$unwind": "$f"},
+        {"$project": {"v": _navigate("$f", path)}},
+        {"$match": {"v": {"$ne": None}}},
+        {"$limit": 1},
+        {"$project": {"_id": 0, "type": {"$type": "$v"}}},
+    ]
+
+
 def field_meta(block: str, field: str, child: str | None = None) -> Pipeline:
     """Find typeClass/multiple of a field or compound child (first hit)."""
     if child is None:
@@ -138,7 +201,13 @@ def field_meta(block: str, field: str, child: str | None = None) -> Pipeline:
 
 def _value_stages(block: str, field: str, child: str | None) -> Pipeline:
     """One document per value occurrence: ``{_id: <dataset id>, v: <value>}``."""
-    if child is None:
+    if block == FILES:
+        stages = [
+            {"$project": {"f": _DATASET_FILES}},
+            {"$unwind": "$f"},
+            {"$project": {"v": _file_values("$f", files_path(field))}},
+        ]
+    elif child is None:
         stages = [
             *_field_stages(block, field),
             {"$project": {"v": _as_array("$fields.value")}},
@@ -242,22 +311,37 @@ def _column_values(block: str, field: str, child: str | None) -> dict[str, Any]:
 Filter = tuple[str, str, str | None, tuple[str, ...]]  # block, field, child, values
 
 
-def _filter_condition(f: Filter) -> dict[str, Any]:
-    block, field, child, values = f
+def _has_value(values: Any, accepted: tuple[str, ...]) -> dict[str, Any]:
+    """Boolean expression: ``values`` (an array) holds a value, or one of ``accepted``."""
     present = {
         "$filter": {
-            "input": _column_values(block, field, child),
+            "input": values,
             "as": "x",
             "cond": {"$and": [{"$ne": ["$$x", None]}, {"$ne": ["$$x", ""]}]},
         }
     }
-    if not values:
+    if not accepted:
         return {"$gt": [{"$size": present}, 0]}
     # Compare as strings so numeric/boolean values match what the UI shows.
     as_text = {"$map": {"input": present, "as": "x", "in": {"$toString": "$$x"}}}
     return {
-        "$gt": [{"$size": {"$setIntersection": [as_text, {"$literal": list(values)}]}}, 0]
+        "$gt": [{"$size": {"$setIntersection": [as_text, {"$literal": list(accepted)}]}}, 0]
     }
+
+
+def _filter_condition(f: Filter) -> dict[str, Any]:
+    block, field, child, accepted = f
+    if block == FILES:
+        # True when at least one file of the dataset matches.
+        per_file = {
+            "$map": {
+                "input": _DATASET_FILES,
+                "as": "file",
+                "in": _has_value(_file_values("$$file", files_path(field)), accepted),
+            }
+        }
+        return {"$anyElementTrue": [per_file]}
+    return _has_value(_column_values(block, field, child), accepted)
 
 
 def _filter_stages(filters: list[Filter]) -> Pipeline:
@@ -270,11 +354,11 @@ def count_matching(filters: list[Filter]) -> Pipeline:
     return [*_filter_stages(filters), {"$count": "n"}]
 
 
-def _joined(values: dict[str, Any], separator: str) -> dict[str, Any]:
-    """Flatten an array of values into one string, skipping nulls."""
+def _join_values(values: Any, separator: str) -> dict[str, Any]:
+    """Join an array of values into one string, skipping nulls; null when nothing is left."""
     present = {"$filter": {"input": values, "as": "x", "cond": {"$ne": ["$$x", None]}}}
     as_text = {"$map": {"input": present, "as": "x", "in": {"$toString": "$$x"}}}
-    joined = {
+    return {
         "$reduce": {
             "input": as_text,
             "initialValue": None,
@@ -287,6 +371,23 @@ def _joined(values: dict[str, Any], separator: str) -> dict[str, Any]:
             },
         }
     }
+
+
+def _cell(block: str, field: str, child: str | None, separator: str) -> dict[str, Any]:
+    """One table cell: all values of the column joined into a string."""
+    if block == FILES:
+        # Join per file first: joining the already joined parts gives the same text
+        # and avoids building one huge array for datasets with thousands of files.
+        per_file = {
+            "$map": {
+                "input": _DATASET_FILES,
+                "as": "file",
+                "in": _join_values(_file_values("$$file", files_path(field)), separator),
+            }
+        }
+        joined = _join_values(per_file, separator)
+    else:
+        joined = _join_values(_column_values(block, field, child), separator)
     return {"$ifNull": [joined, ""]}
 
 
@@ -308,7 +409,7 @@ def table(
         "id": {"$ifNull": ["$datasetVersion.datasetPersistentId", "$persistentUrl"]},
     }
     for (block, field, child), name in zip(columns, names, strict=True):
-        project[name] = _joined(_column_values(block, field, child), separator)
+        project[name] = _cell(block, field, child, separator)
     # Filter, sort and page before projecting so only the returned page is computed.
     stages: Pipeline = [*_filter_stages(filters or []), {"$sort": {"_id": 1}}]
     if offset:

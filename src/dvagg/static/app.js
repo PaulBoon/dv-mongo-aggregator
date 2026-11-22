@@ -93,15 +93,23 @@ function pipelineView(key, fetchPipeline) {
   return { toggle, box, refresh };
 }
 
+const FILES = "@files"; // pseudo block for the per-file attributes (see pipelines.py)
+
+function pathLabel({ block, field, child }) {
+  if (block === FILES) return ["files", ...field.split(".")].join(" › ");
+  return [block, field, child].filter(Boolean).join(" › ");
+}
+
 function colKey({ block, field, child }) {
   return JSON.stringify([block, field, child ?? null]);
 }
 
 // A node is a block, a field or a compound child. `path` = {block, field, child}.
-function makeNode(label, count, info, path, loadChildren) {
+function makeNode(label, count, info, path, loadChildren, tip) {
   const expandable = typeof loadChildren === "function";
   const twisty = el("span", { className: "twisty", textContent: expandable ? "▸" : "" });
   const row = el("div", { className: "node" }, twisty);
+  if (tip) row.title = tip;
   let pick = null;
   if (path && !expandable) {
     pick = el("input", { type: "checkbox", className: "pick", title: "Add as column" });
@@ -166,6 +174,35 @@ function fieldNodes(items, block, parent) {
   });
 }
 
+const FILES_TIP = "Datasets with at least one file that has this attribute";
+
+// Attributes of the file objects; `parentField` is the dotted path of the object being expanded.
+function filesNodes(items, parentField) {
+  return items.map((f) => {
+    const field = parentField ? `${parentField}.${f.name}` : f.name;
+    const load = f.typeClass === "compound"
+      ? async () => filesNodes((await api("/api/fields", { block: FILES, parent: field })).fields, field)
+      : null;
+    return makeNode(f.name, f.count, f.valueType, { block: FILES, field }, load, FILES_TIP);
+  });
+}
+
+// Built immediately; the slower files scan fills the list in afterwards.
+function filesSection() {
+  const list = el("ul", {}, el("li", { className: "muted", textContent: "Loading…" }));
+  api("/api/fields", { block: FILES })
+    .then(({ fields }) => {
+      list.replaceChildren(...(fields.length
+        ? filesNodes(fields, null)
+        : [el("li", { className: "muted", textContent: "No file attributes found" })]));
+    })
+    .catch((e) => list.replaceChildren(el("li", { className: "error", textContent: e.message })));
+  return el("div", { className: "tree-section" },
+    el("hr", { className: "tree-divider" }),
+    el("div", { className: "section-title", title: FILES_TIP, textContent: "files (per-file attributes)" }),
+    list);
+}
+
 async function loadTree() {
   const data = await api("/api/blocks");
   document.getElementById("total").textContent = `${fmt.format(data.total)} datasets`;
@@ -174,7 +211,7 @@ async function loadTree() {
       fieldNodes((await api("/api/fields", { block: b.name })).fields, b.name, null)
     )
   );
-  tree.replaceChildren(el("ul", {}, ...nodes));
+  tree.replaceChildren(el("ul", {}, ...nodes), filesSection());
 }
 
 function exportUrl({ block, field, child }) {
@@ -186,7 +223,7 @@ function exportUrl({ block, field, child }) {
 async function showFacet(path) {
   const rows = [];
   let loaded = 0;
-  const title = [path.block, path.field, path.child].filter(Boolean).join(" › ");
+  const title = pathLabel(path);
   const stats = el("div", { className: "stats" });
   const tbody = el("tbody");
   const more = el("button", { textContent: `Show ${PAGE} more` });
@@ -267,7 +304,7 @@ function renderChips() {
     const btn = (text, title, fn, disabled = false) =>
       el("button", { textContent: text, title, disabled, onclick: fn });
     return el("li", {},
-      el("span", { textContent: [c.block, c.field, c.child].filter(Boolean).join(" › ") }),
+      el("span", { textContent: pathLabel(c) }),
       btn("◂", "Move left", () => moveColumn(i, -1), i === 0),
       btn("▸", "Move right", () => moveColumn(i, 1), i === columns.length - 1),
       btn("✕", "Remove", () => setColumn(c, false)));
@@ -305,7 +342,7 @@ function renderFilters() {
       scheduleReload();
     });
     return el("li", {},
-      el("span", { className: "path", textContent: [f.block, f.field, f.child].filter(Boolean).join(" › ") }),
+      el("span", { className: "path", textContent: pathLabel(f) }),
       el("button", { textContent: "✕", title: "Remove filter", onclick: () => setFilter(f, false) }),
       box);
   }));
