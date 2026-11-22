@@ -333,6 +333,7 @@ function renderChips() {
 
 function columnsChanged() {
   renderChips();
+  updateHints();
   loadTable(true);
 }
 
@@ -375,7 +376,29 @@ function scheduleReload() {
 const tableBody = () => ({
   columns,
   filters: filters.map((f) => ({ block: f.block, field: f.field, child: f.child, values: filterValues(f) })),
+  rows: rowMode.value,
 });
+
+const rowMode = document.getElementById("row-mode");
+const hint = document.getElementById("agg-hint");
+const filtersHint = document.getElementById("filters-hint");
+
+function updateHints() {
+  const perFile = rowMode.value === "file";
+  let text = 'Tick fields in the tree to add columns. Multiple values of a field are joined into one cell with "; ".';
+  if (perFile) {
+    text = "Tick fields in the tree to add columns. The dataset id and the file id (dataFile.id) are always the first columns. " +
+      "File attributes show the values of that file; every other column repeats the values of the file's dataset. " +
+      "Datasets without files have no rows.";
+    if (columns.length && !columns.some((c) => c.block === "@files")) {
+      text += " No file attribute is selected yet, so the dataset values repeat for every file.";
+    }
+  }
+  hint.textContent = text;
+  filtersHint.textContent = 'Use the "filter" button next to a field in the tree to require a value. ' +
+    'Leave the box empty for "has any value", or list accepted values, one per line. All filters must match.' +
+    (perFile ? " A filter on a file attribute keeps only the files that match it." : "");
+}
 
 async function postJson(path, body) {
   const res = await fetch(path, {
@@ -419,10 +442,10 @@ async function loadTable(reset) {
     }
     aggLoaded += data.rows.length;
     aggStats.textContent =
-      `Showing ${fmt.format(aggLoaded)} of ${fmt.format(data.matchingDatasets)} ` +
-      (filters.length ? `matching datasets (${fmt.format(data.totalDatasets)} in total)` : "datasets") +
+      `Showing ${fmt.format(aggLoaded)} of ${fmt.format(data.matchingRows)} ` +
+      (filters.length ? `matching ${data.rowUnit} (${fmt.format(data.totalRows)} in total)` : data.rowUnit) +
       ` · ${columns.length} column${columns.length === 1 ? "" : "s"}`;
-    aggMore.hidden = aggLoaded >= data.matchingDatasets;
+    aggMore.hidden = aggLoaded >= data.matchingRows;
   } catch (e) {
     if (request === aggRequest) aggMsg.textContent = e.message;
   }
@@ -453,6 +476,11 @@ function setView(next) {
 document.getElementById("tab-explore").addEventListener("click", () => setView("explore"));
 document.getElementById("tab-aggregate").addEventListener("click", () => setView("aggregate"));
 exportButton.addEventListener("click", exportTable);
+rowMode.addEventListener("change", () => {
+  updateHints();
+  loadTable(true);
+});
+updateHints();
 aggMore.addEventListener("click", () => loadTable(false));
 
 let treeLoaded = false;

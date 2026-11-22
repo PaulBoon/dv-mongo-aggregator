@@ -19,12 +19,14 @@ STATIC_DIR = Path(__file__).parent / "static"
 MAX_COLUMNS = 20
 MAX_FILTERS = 10
 MAX_FILTER_VALUES = 100
+FILE_ID_FIELD = "dataFile.id"  # always a column when there is one row per file
 
 app = FastAPI(title="dv-mongo-aggregator")
 
 Coll = Annotated[Collection, Depends(get_collection)]
 Name = Annotated[str, Query(min_length=1, max_length=200)]
 Mode = Literal["datasets", "occurrences"]
+RowMode = Literal["dataset", "file"]  # what one row of the table is
 
 
 def _run(coll: Collection, pipeline: pipelines.Pipeline) -> list[dict]:
@@ -216,6 +218,7 @@ class TableFilter(Column):
 class TableRequest(BaseModel):
     columns: list[Column] = Field(min_length=1, max_length=MAX_COLUMNS)
     filters: list[TableFilter] = Field(default_factory=list, max_length=MAX_FILTERS)
+    rows: RowMode = "dataset"
 
     @model_validator(mode="after")
     def _unique_columns_and_filters(self):
@@ -224,6 +227,17 @@ class TableRequest(BaseModel):
             if len(set(keys)) != len(keys):
                 raise ValueError(f"Duplicate {what}")
         return self
+
+    @property
+    def table_columns(self) -> list[Column]:
+        """The selected columns; with one row per file ``dataFile.id`` comes first.
+
+        A ``dataFile.id`` column the user selected stays where they put it.
+        """
+        file_id = Column(block=pipelines.FILES, field=FILE_ID_FIELD)
+        if self.rows == "file" and file_id.key not in [c.key for c in self.columns]:
+            return [file_id, *self.columns]
+        return self.columns
 
 
 class PreviewRequest(TableRequest):
@@ -244,8 +258,8 @@ def _headers(columns: list[Column]) -> list[str]:
 
 
 def _output_names(headers: list[str]) -> list[str]:
-    """Safe, unique MongoDB field names for the columns (``id`` is taken)."""
-    used = {"id"}
+    """Safe, unique MongoDB field names for the columns (``id`` and the file field are taken)."""
+    used = {"id", pipelines.FILE_FIELD}
     names = []
     for header in headers:
         base = re.sub(r"\W", "_", header) or "column"
@@ -260,11 +274,12 @@ def _output_names(headers: list[str]) -> list[str]:
 def _table_pipeline(
     req: TableRequest, *, offset: int = 0, limit: int | None = None
 ) -> tuple[pipelines.Pipeline, list[str]]:
-    names = _output_names(_headers(req.columns))
+    names = _output_names(_headers(req.table_columns))
     pipeline = pipelines.table(
-        [c.key for c in req.columns],
+        [c.key for c in req.table_columns],
         names,
         filters=[f.spec for f in req.filters],
+        rows=req.rows,
         offset=offset,
         limit=limit,
     )
@@ -289,18 +304,24 @@ def _validate(coll: Collection, req: TableRequest) -> None:
 def table_preview(coll: Coll, req: PreviewRequest):
     _validate(coll, req)
     rows = list(_table_rows(coll, req, offset=req.offset, limit=req.limit))
-    total = coll.estimated_document_count()
+    if req.rows == "file":
+        counted = _run(coll, pipelines.count_all_rows("file"))
+        total_rows = counted[0]["n"] if counted else 0
+    else:
+        total_rows = coll.estimated_document_count()
     if req.filters:
-        counted = _run(coll, pipelines.count_matching([f.spec for f in req.filters]))
+        counted = _run(coll, pipelines.count_matching([f.spec for f in req.filters], req.rows))
         matching = counted[0]["n"] if counted else 0
     else:
-        matching = total
+        matching = total_rows
     return {
-        "columns": ["id", *_headers(req.columns)],
+        "columns": ["id", *_headers(req.table_columns)],
         "rows": rows,
         "offset": req.offset,
-        "totalDatasets": total,
-        "matchingDatasets": matching,
+        "rowUnit": "files" if req.rows == "file" else "datasets",
+        "totalRows": total_rows,
+        "matchingRows": matching,
+        "totalDatasets": coll.estimated_document_count(),
     }
 
 
@@ -316,7 +337,7 @@ def table_export(coll: Coll, req: TableRequest):
     _validate(coll, req)
 
     def rows() -> Iterator[list[str]]:
-        yield ["id", *_headers(req.columns)]
+        yield ["id", *_headers(req.table_columns)]
         yield from _table_rows(coll, req)
 
     return StreamingResponse(

@@ -47,11 +47,15 @@ def doc(citation_fields, files=None, version=None, **other_blocks):
     return {"datasetVersion": dataset_version}
 
 
+FILE_IDS = {"a.txt": 1001, "b.csv": 1002, "d.txt": 1003, "c.txt": 1004}
+
+
 def file(label, content_type, size, restricted=False, categories=None, md5=None):
     result = {
         "label": label,
         "restricted": restricted,
         "dataFile": {
+            "id": FILE_IDS[label],
             "contentType": content_type,
             "filesize": size,
             "checksum": {"type": "MD5", "value": md5 or f"md5-{label}"},
@@ -262,7 +266,9 @@ def pids(response):
 def test_filter_requires_any_value(client):
     r = filtered(client, [col("language")])
     assert pids(r) == ["pid:0", "pid:1", "pid:2"]
-    assert r.json()["matchingDatasets"] == 3
+    assert r.json()["matchingRows"] == 3
+    assert r.json()["totalRows"] == 4
+    assert r.json()["rowUnit"] == "datasets"
     assert r.json()["totalDatasets"] == 4
 
 
@@ -285,26 +291,26 @@ def test_filters_combine_with_and_and_need_not_be_columns(client):
         columns=[col("title")],
     )
     assert pids(r) == ["pid:0"]
-    assert r.json()["matchingDatasets"] == 1
+    assert r.json()["matchingRows"] == 1
 
 
 def test_filter_applies_before_paging(client):
     body = {"columns": [col("title")], "filters": [col("language")], "limit": 1, "offset": 2}
     r = client.post("/api/table", json=body).json()
     assert [row[0] for row in r["rows"]] == ["pid:2"]
-    assert r["matchingDatasets"] == 3
+    assert r["matchingRows"] == 3
 
 
 def test_filter_without_matches(client):
     r = filtered(client, [{**col("language"), "values": ["Klingon"]}])
     assert r.json()["rows"] == []
-    assert r.json()["matchingDatasets"] == 0
+    assert r.json()["matchingRows"] == 0
 
 
 def test_filter_values_are_literals_not_expressions(client):
     r = filtered(client, [{**col("language"), "values": ["$language", "$$ROOT"]}])
     assert r.status_code == 200
-    assert r.json()["matchingDatasets"] == 0
+    assert r.json()["matchingRows"] == 0
 
 
 def test_filter_validation(client):
@@ -641,3 +647,116 @@ def test_top_level_pipeline_reproduces_the_export(client):
     ]
     exported = list(csv.reader(client.post("/api/table/export", json=body).text.splitlines()))
     assert exported[1:] == [list(d.values()) for d in docs]
+
+
+def per_file(client, columns, filters=None, **extra):
+    body = {"columns": columns, "filters": filters or [], "rows": "file", **extra}
+    r = client.post("/api/table", json=body)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_one_row_per_file_repeats_dataset_values(client):
+    r = per_file(
+        client, [col("language"), files_col("label"), files_col("dataFile.contentType"), files_col("categories")]
+    )
+    # the dataset id and the file id (dataFile.id) always come first
+    assert r["columns"] == ["id", "dataFile.id", "language", "label", "dataFile.contentType", "categories"]
+    assert r["rows"] == [
+        ["pid:0", "1001", "English; Dutch", "a.txt", "text/plain", "Data; Code"],
+        ["pid:0", "1002", "English; Dutch", "b.csv", "text/csv", ""],
+        ["pid:0", "1003", "English; Dutch", "d.txt", "text/plain", ""],
+        ["pid:1", "1004", "English", "c.txt", "text/plain", ""],
+    ]  # datasets without files have no rows
+    assert (r["rowUnit"], r["totalRows"], r["matchingRows"], r["totalDatasets"]) == ("files", 4, 4, 4)
+
+
+def test_file_id_is_not_duplicated_when_selected_and_not_added_per_dataset(client):
+    selected = per_file(client, [files_col("label"), files_col("dataFile.id")])
+    assert selected["columns"] == ["id", "label", "dataFile.id"]  # stays where it was put
+    assert selected["rows"][0] == ["pid:0", "a.txt", "1001"]
+
+    per_dataset = client.post("/api/table", json={"columns": [files_col("label")]}).json()
+    assert per_dataset["columns"] == ["id", "label"]
+    assert per_dataset["rows"][0] == ["pid:0", "a.txt; b.csv; d.txt"]
+
+
+def test_one_row_per_file_with_only_dataset_columns_repeats_rows(client):
+    r = per_file(client, [attr(DATASET, "publisher")])
+    assert [row[2] for row in r["rows"]] == ["DANS", "DANS", "DANS", "DANS"]
+    assert [row[:2] for row in r["rows"]] == [
+        ["pid:0", "1001"], ["pid:0", "1002"], ["pid:0", "1003"], ["pid:1", "1004"],
+    ]
+
+
+def test_one_row_per_file_paging(client):
+    columns = [files_col("label")]
+    first = per_file(client, columns, limit=2)
+    second = per_file(client, columns, limit=2, offset=2)
+    assert [r[2] for r in first["rows"]] == ["a.txt", "b.csv"]
+    assert [r[2] for r in second["rows"]] == ["d.txt", "c.txt"]
+    assert second["matchingRows"] == 4
+
+
+def test_file_filters_keep_only_the_matching_files(client):
+    columns = [files_col("label")]
+    csv_only = per_file(client, columns, [{**files_col("dataFile.contentType"), "values": ["text/csv"]}])
+    assert [r[2] for r in csv_only["rows"]] == ["b.csv"]
+    assert csv_only["matchingRows"] == 1
+
+    plain = per_file(client, columns, [{**files_col("dataFile.contentType"), "values": ["text/plain"]}])
+    assert [r[2] for r in plain["rows"]] == ["a.txt", "d.txt", "c.txt"]
+
+    # unlike one row per dataset, two file filters must both hold for the same file
+    same_file = per_file(
+        client,
+        columns,
+        [
+            {**files_col("dataFile.contentType"), "values": ["text/csv"]},
+            {**files_col("dataFile.filesize"), "values": ["10"]},
+        ],
+    )
+    assert same_file["rows"] == []
+    assert same_file["matchingRows"] == 0
+
+
+def test_dataset_and_file_filters_combine_in_file_mode(client):
+    r = per_file(
+        client,
+        [files_col("label"), col("language")],
+        [
+            {**col("language"), "values": ["Dutch"]},
+            {**files_col("dataFile.contentType"), "values": ["text/plain"]},
+        ],
+    )
+    # pid:2 is Dutch but has no files; pid:1 has a text/plain file but is not Dutch
+    assert r["rows"] == [
+        ["pid:0", "1001", "a.txt", "English; Dutch"],
+        ["pid:0", "1003", "d.txt", "English; Dutch"],
+    ]
+    assert r["matchingRows"] == 2
+
+
+def test_file_mode_export_and_pipeline_match(client):
+    body = {
+        "columns": [col("language"), files_col("label"), files_col("dataFile.checksum.value")],
+        "filters": [{**files_col("dataFile.contentType"), "values": ["text/plain"]}],
+        "rows": "file",
+    }
+    data = client.post("/api/table/pipeline", json=body).json()
+    docs = list(_collection().aggregate(data["pipeline"]))
+    assert docs[0] == {
+        "id": "pid:0", "dataFile_id": "1001", "language": "English; Dutch", "label": "a.txt",
+        "dataFile_checksum_value": "md5-a.txt",
+    }
+    assert len(docs) == 3
+    exported = list(csv.reader(client.post("/api/table/export", json=body).text.splitlines()))
+    assert exported[0] == ["id", "dataFile.id", "language", "label", "dataFile.checksum.value"]
+    assert exported[1:] == [list(d.values()) for d in docs]
+
+
+def test_row_mode_is_validated(client):
+    r = client.post("/api/table", json={"columns": [col("title")], "rows": "row"})
+    assert r.status_code == 422
+    # the default stays one row per dataset
+    assert client.post("/api/table", json={"columns": [col("title")]}).json()["rowUnit"] == "datasets"

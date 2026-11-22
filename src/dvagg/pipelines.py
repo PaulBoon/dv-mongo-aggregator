@@ -403,8 +403,51 @@ def _filter_stages(filters: list[Filter]) -> Pipeline:
     return [{"$match": {"$expr": {"$and": [_filter_condition(f) for f in filters]}}}]
 
 
-def count_matching(filters: list[Filter]) -> Pipeline:
+# Name of the field that holds one file object while there is one row per file.
+FILE_FIELD = "_file"
+
+
+def _file_match_stages(filters: list[Filter]) -> Pipeline:
+    """With one row per file: keep the files that themselves match the file filters."""
+    conditions = [
+        _has_value(_file_values(f"${FILE_FIELD}", section_path(field)), accepted)
+        for block, field, _child, accepted in filters
+        if block == FILES
+    ]
+    return [{"$match": {"$expr": {"$and": conditions}}}] if conditions else []
+
+
+def _one_row_per_file(
+    filters: list[Filter], dataset_fields: dict[str, Any] | None = None
+) -> Pipeline:
+    """Datasets that can match, then one document per file that matches the file filters.
+
+    Datasets are filtered first (a file filter means "has a matching file" there), which
+    keeps the unwind small; the file filters are then applied to every single file.
+    ``dataset_fields`` are computed once per dataset, before the unwind, and carried along.
+    """
+    return [
+        *_filter_stages(filters),
+        {"$sort": {"_id": 1}},
+        {"$project": {FILE_FIELD: _DATASET_FILES, **(dataset_fields or {})}},
+        {"$unwind": f"${FILE_FIELD}"},
+        *_file_match_stages(filters),
+    ]
+
+
+def count_matching(filters: list[Filter], rows: str = "dataset") -> Pipeline:
+    if rows == "file":
+        return [*_one_row_per_file(filters), {"$count": "n"}]
     return [*_filter_stages(filters), {"$count": "n"}]
+
+
+def count_all_rows(rows: str = "dataset") -> Pipeline:
+    """Number of rows without any filter: datasets, or files over all datasets."""
+    if rows == "file":
+        return [
+            {"$group": {"_id": None, "n": {"$sum": {"$size": _DATASET_FILES}}}},
+        ]
+    return [{"$count": "n"}]
 
 
 def _join_values(values: Any, separator: str) -> dict[str, Any]:
@@ -448,6 +491,11 @@ def _cell(block: str, field: str, child: str | None, separator: str) -> dict[str
     return {"$ifNull": [joined, ""]}
 
 
+def _file_cell(path: list[str], separator: str) -> dict[str, Any]:
+    """With one row per file: the file's own values at ``path``, joined into a string."""
+    return {"$ifNull": [_join_values(_file_values(f"${FILE_FIELD}", path), separator), ""]}
+
+
 def table(
     columns: list[tuple[str, str, str | None]],
     names: list[str],
@@ -456,19 +504,32 @@ def table(
     separator: str = ARRAY_SEPARATOR,
     offset: int = 0,
     limit: int | None = None,
+    rows: str = "dataset",
 ) -> Pipeline:
-    """One document per dataset: ``id`` plus one joined string per column.
+    """One document per dataset (or per file): ``id`` plus one joined string per column.
 
-    ``names`` are the output field names, one per column.
+    ``names`` are the output field names, one per column. With ``rows="file"`` the file
+    attributes hold the file's own values and every other column repeats the value of
+    the dataset the file belongs to.
     """
-    project: dict[str, Any] = {
-        "_id": 0,
-        "id": {"$ifNull": ["$datasetVersion.datasetPersistentId", "$persistentUrl"]},
-    }
-    for (block, field, child), name in zip(columns, names, strict=True):
-        project[name] = _cell(block, field, child, separator)
-    # Filter, sort and page before projecting so only the returned page is computed.
-    stages: Pipeline = [*_filter_stages(filters or []), {"$sort": {"_id": 1}}]
+    id_expr = {"$ifNull": ["$datasetVersion.datasetPersistentId", "$persistentUrl"]}
+    if rows == "file":
+        # Dataset-level cells are computed once per dataset, before the unwind.
+        dataset_fields: dict[str, Any] = {"id": id_expr}
+        project: dict[str, Any] = {"_id": 0, "id": "$id"}
+        for (block, field, child), name in zip(columns, names, strict=True):
+            if block == FILES:
+                project[name] = _file_cell(section_path(field), separator)
+            else:
+                dataset_fields[name] = _cell(block, field, child, separator)
+                project[name] = f"${name}"
+        stages = _one_row_per_file(filters or [], dataset_fields)
+    else:
+        project = {"_id": 0, "id": id_expr}
+        for (block, field, child), name in zip(columns, names, strict=True):
+            project[name] = _cell(block, field, child, separator)
+        # Filter, sort and page before projecting so only the returned page is computed.
+        stages = [*_filter_stages(filters or []), {"$sort": {"_id": 1}}]
     if offset:
         stages.append({"$skip": offset})
     if limit is not None:

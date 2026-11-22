@@ -30,7 +30,7 @@ See [DESIGN.md](DESIGN.md) for the architecture.
 
 - Switch to the **Aggregate** tab and tick fields in the tree (or click their rows) to add columns. Columns can be reordered (◂ ▸) and removed (✕).
 - The tab has two parts, separated by a divider: the **configuration** (selected columns and filters) on top and the **results** below it.
-- The result is **one row per dataset**: the persistent ID plus one column per selected field. The first 10 rows are shown, with "Show 10 more" for further pages.
+- The heading "One row per dataset / file" has a selector for what one row is (see [Rows: per dataset or per file](#rows-per-dataset-or-per-file)). The default is **one row per dataset**: the persistent ID plus one column per selected field. The first 10 rows are shown, with "Show 10 more" for further pages.
 - Multi-valued fields (arrays, or a child of a repeated compound such as `author › authorName`) are flattened into a single cell, joined with `; `.
 - **Filters:** the "filter" button next to a field in the tree restricts the table to datasets that have a value for that field. Leave the values box empty for "has any value", or enter accepted values (one per line) to require at least one of them. Several filters must all match, and a filtered field does not need to be a column. The status line shows how many datasets match.
 - **Show pipeline** (above the table) shows the pipeline for the current columns and filters and updates as you change them. Use **Copy** to take it away.
@@ -75,12 +75,29 @@ The top-level attributes, the `datasetVersion` attributes and the per-file attri
 - Column headers: `field`, or `section.field` when two columns would otherwise get the same header. `id` is always qualified (for example `dataset.id`), because the first CSV column is the dataset id.
 - Filters: a dataset matches when it has a value (or one of the listed values). For files, at least one file must match. Each filter is checked on its own, so different files may satisfy different filters; they do not have to be the same file.
 
+## Rows: per dataset or per file
+
+The aggregate table has one row per dataset by default. With the selector in the heading set to **file**, it has one row per file in `datasetVersion.files`:
+
+| | One row per dataset | One row per file |
+|---|---|---|
+| Rows | one per dataset | one per file; datasets without files have no rows |
+| File attributes (`files › …`) | the values of all files, joined with `; ` | the values of that file (an array such as `categories` is joined with `; `) |
+| Other columns (metadata, `dataset`, `datasetVersion`) | the dataset's values, joined with `; ` | the same dataset values, repeated on every file row |
+| Filter on a file attribute | the dataset needs at least one file that matches | only the files that match are listed |
+| Filter on a dataset-level field | the dataset must match | the dataset must match |
+| Status line | "… of N datasets" | "… of N files" |
+
+The first column is always the persistent ID of the dataset, so the rows of one dataset can be grouped again. In file mode the second column is always `dataFile.id`, the id of the file, so every row identifies its file. You do not have to select it; if you select it anyway it stays where you put it and is not repeated. If no other file attribute is selected in file mode, the UI points out that the dataset values just repeat for every file. In file mode two filters on file attributes must hold for the *same* file, unlike in dataset mode where different files may satisfy different filters.
+
+Dataset-level cells are computed once per dataset (before the files are unwound), so a full export of all 277,377 files of the test database takes a few seconds.
+
 ## How the aggregate table is built
 
 1. **Select:** every column is a field path `block › field` or `block › field › child` (for example `citation › author › authorName`). The browser sends these as `{block, field, child?}`. Filters use the same path plus a `values` list.
 2. **Validate:** each path (column or filter) is looked up in the data first. Unknown fields return 404, compound fields without a child return 400, and duplicates, empty filter values or too many columns (20), filters (10) or filter values (100) return 422. Names and filter values are only ever used as literal strings in the query, never as operators.
 3. **Filter:** a dataset has a value for a field when the field's values contain something other than null or an empty string. With listed values, the dataset's values (compared as text, case-sensitive, exact) must contain at least one of them. All filters are combined with AND.
-4. **Query:** matching datasets are sorted by `_id` (so paging is stable), the requested page is cut out, and only then are the columns computed. For each dataset a column becomes a list of values: a single value is wrapped in a list, a missing field gives an empty list, and a child of a compound collects that child from every compound object.
+4. **Query:** matching datasets are sorted by `_id` (so paging is stable), the requested page is cut out, and only then are the columns computed. For each dataset a column becomes a list of values: a single value is wrapped in a list, a missing field gives an empty list, and a child of a compound collects that child from every compound object. With one row per file, the datasets are filtered and sorted first, the dataset-level cells are computed, the `files` array is unwound into one document per file, the file filters are applied, and the page is cut out.
 5. **Flatten:** inside the same pipeline, the values of each column are joined with `; ` (the `ARRAY_SEPARATOR` constant in [pipelines.py](src/dvagg/pipelines.py)) into one text cell. Null values are skipped, numbers and booleans become text (`true`/`false`), and a missing field gives an empty cell. The output fields are named after the column headers (non-word characters become `_`, so `author.authorName` becomes `author_authorName`).
 6. **Identify:** the first column is the dataset's persistent ID (`datasetVersion.datasetPersistentId`, falling back to `persistentUrl`).
 7. **Export:** the same query, including the filters, runs without paging and is streamed as CSV. Cells that look like formulas (starting with `=`, `+`, `-` or `@`, but not plain numbers) get a `'` prefix.
@@ -93,9 +110,9 @@ The top-level attributes, the `datasetVersion` attributes and the per-file attri
 | GET | `/api/facet?block=…&field=…[&child=…&limit=&offset=&mode=]` | values and counts plus totals |
 | GET | `/api/facet/export?block=…&field=…[&child=…&mode=]` | full facet as CSV |
 | GET | `/api/facet/pipeline?block=…&field=…[&child=…&mode=]` | the pipeline behind the full facet: `{database, collection, pipeline}` |
-| POST | `/api/table` | preview rows: `{columns, filters, limit, offset}`; returns `matchingDatasets` and `totalDatasets` |
-| POST | `/api/table/export` | all rows as CSV: `{columns, filters}` |
-| POST | `/api/table/pipeline` | the pipeline behind the CSV export (no paging): `{columns, filters}` |
+| POST | `/api/table` | preview rows: `{columns, filters, rows, limit, offset}` (`rows` is `dataset` or `file`); returns `rowUnit`, `matchingRows`, `totalRows` and `totalDatasets` |
+| POST | `/api/table/export` | all rows as CSV: `{columns, filters, rows}` |
+| POST | `/api/table/pipeline` | the pipeline behind the CSV export (no paging): `{columns, filters, rows}` |
 
 ## Viewing and reusing the pipeline
 

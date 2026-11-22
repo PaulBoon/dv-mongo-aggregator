@@ -20,11 +20,16 @@
   <nav id="tree" aria-label="Metadata structure"><p class="muted">Loading…</p></nav>
   <section id="detail"><p class="muted">Select a field in the tree to see its values.</p></section>
   <section id="aggregate" hidden>
-    <h2>One row per dataset</h2>
-    <p class="muted">Tick fields in the tree to add columns. Multiple values of a field are joined into one cell with "; ".</p>
+    <h2>One row per
+      <select id="row-mode" title="What one row of the table is">
+        <option value="dataset">dataset</option>
+        <option value="file">file</option>
+      </select>
+    </h2>
+    <p class="muted" id="agg-hint"></p>
     <ol id="chips"></ol>
     <h3>Filters</h3>
-    <p class="muted">Use the "filter" button next to a field in the tree to require a value. Leave the box empty for "has any value", or list accepted values, one per line. All filters must match.</p>
+    <p class="muted" id="filters-hint"></p>
     <ul id="filters"></ul>
     <hr class="divider">
     <h3>Results</h3>
