@@ -1,5 +1,31 @@
 "use strict";
 
+// ---- Theme: follows the system until the user picks one with the header button ----
+const THEME_KEY = "dvagg-theme";
+const themeButton = document.getElementById("theme");
+const systemDark = matchMedia("(prefers-color-scheme: dark)");
+
+function storedTheme() {
+  try { return localStorage.getItem(THEME_KEY); } catch { return null; }
+}
+
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  const next = theme === "dark" ? "light" : "dark";
+  themeButton.textContent = next === "dark" ? "Dark mode" : "Light mode";
+  themeButton.title = themeButton.ariaLabel = `Switch to ${next} mode`;
+}
+
+themeButton.addEventListener("click", () => {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  try { localStorage.setItem(THEME_KEY, next); } catch { /* the choice just is not remembered */ }
+  applyTheme(next);
+});
+systemDark.addEventListener("change", (e) => {
+  if (!storedTheme()) applyTheme(e.matches ? "dark" : "light");
+});
+applyTheme(storedTheme() || (systemDark.matches ? "dark" : "light"));
+
 const PAGE = 10;
 const tree = document.getElementById("tree");
 const detail = document.getElementById("detail");

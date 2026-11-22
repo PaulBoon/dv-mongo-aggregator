@@ -7,6 +7,12 @@ See [DESIGN.md](DESIGN.md) for the architecture.
 
 ## Features
 
+**Theme**
+
+- The header has a **Dark mode / Light mode** button that switches between a light and a dark theme.
+- Without a choice the theme follows the system setting (`prefers-color-scheme`), including when the system setting changes. Once you press the button your choice is remembered in the browser (`localStorage`) and used on the next visit. The theme is applied before the page is first painted, so a dark theme does not flash light.
+- All colours are CSS variables at the top of [style.css](src/dvagg/static/style.css), one block per theme.
+
 **Connection status**
 
 - The page header shows the MongoDB connection (URI with any credentials masked, plus `database.collection`) with a green dot, just before the total number of datasets.

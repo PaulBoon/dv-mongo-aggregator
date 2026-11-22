@@ -5,6 +5,13 @@
 <title>Dataverse metadata explorer</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="/static/style.css">
+<script>
+  // Runs before the first paint so a dark theme does not flash light.
+  try {
+    document.documentElement.dataset.theme = localStorage.getItem("dvagg-theme") ||
+      (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  } catch (e) { /* keep the default light theme */ }
+</script>
 </head>
 <body>
 <header>
@@ -15,6 +22,7 @@
   </nav>
   <span id="conn" class="conn" title="Checking MongoDB connection…">MongoDB: checking…</span>
   <span id="total"></span>
+  <button id="theme" type="button"></button>
 </header>
 <main>
   <nav id="tree" aria-label="Metadata structure"><p class="muted">Loading…</p></nav>
