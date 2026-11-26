@@ -283,6 +283,7 @@ function exportUrl({ block, field, child }) {
 async function showFacet(path) {
   const rows = [];
   let loaded = 0;
+  let max = 1; // highest count overall: the first value of the first page (sorted by count)
   const title = pathLabel(path);
   const stats = el("div", { className: "stats" });
   const tbody = el("tbody");
@@ -303,7 +304,7 @@ async function showFacet(path) {
     more.disabled = all.disabled = true;
     try {
       const d = await api("/api/facet", { ...path, limit, offset: loaded, mode });
-      const max = Math.max(d.values[0]?.count ?? 1, 1);
+      if (loaded === 0) max = Math.max(d.values[0]?.count ?? 1, 1);
       for (const v of d.values) {
         const bar = el("div", { className: "bar", style: `width:${(v.count / max) * 100}%` });
         tbody.append(el("tr", {},
