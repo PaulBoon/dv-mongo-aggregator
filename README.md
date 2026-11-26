@@ -28,7 +28,7 @@ See [DESIGN.md](DESIGN.md) for the architecture.
 
 **Explore**
 
-- **Tree:** the tree has four sections, separated by dividers, each with a collapsible title:
+- **Tree:** the tree has four sections, separated by dividers, each with a collapsible title. Only **metadataBlocks** is open at start; click a title to open the others:
   1. **dataset:** the top-level attributes of each document (`id`, `identifier`, `persistentUrl`, `publisher`, `locks`, …).
   2. **datasetVersion:** the attributes of `datasetVersion` (`versionState`, `releaseTime`, `termsOfUse`, the nested `license` with `name`, `uri`, …).
   3. **metadataBlocks:** the metadata blocks with dataset counts. Fields load on demand when you expand a block, and compound fields such as `author` expand into their children.

@@ -253,11 +253,13 @@ function attributeSection(block, gen) {
     .catch((e) => {
       if (gen === generation) list.replaceChildren(el("li", { className: "error", textContent: e.message }));
     });
-  return treeSection(title, tip, list);
+  return treeSection(title, tip, list, true);
 }
 
-function treeSection(title, tip, list) {
-  const twisty = el("span", { className: "twisty", textContent: "▾" });
+// `collapsed` sections start closed; only the metadataBlocks section starts open.
+function treeSection(title, tip, list, collapsed = false) {
+  list.hidden = collapsed;
+  const twisty = el("span", { className: "twisty", textContent: collapsed ? "▸" : "▾" });
   const heading = el("div", { className: "section-title", title: `${tip}. Click to collapse or expand.` },
     twisty, el("span", { textContent: title }));
   heading.addEventListener("click", () => {
