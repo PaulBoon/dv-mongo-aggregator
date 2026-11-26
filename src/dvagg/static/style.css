@@ -49,7 +49,7 @@ td.v span { position:relative; }
 .pipeline { margin:.6rem 0; border:1px solid var(--line); border-radius:6px; background:var(--panel); max-width:900px; }
 .pipeline header { display:flex; align-items:center; gap:.6rem; padding:.3rem .6rem; border-bottom:1px solid var(--line); font-size:.85em; color:var(--muted); }
 .pipeline header span { flex:1; }
-.pipeline pre { margin:0; padding:.6rem; max-height:24em; overflow:auto; font:12px/1.4 ui-monospace, Menlo, Consolas, monospace; }
+.pipeline pre { margin:0; padding:.6rem; max-height:32em; overflow:auto; font:12px/1.4 ui-monospace, Menlo, Consolas, monospace; }
 [hidden] { display:none !important; }
 #tabs { display:flex; gap:.3rem; }
 #tabs button.active { background:var(--bar); border-color:var(--accent); }

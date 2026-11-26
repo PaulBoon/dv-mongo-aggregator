@@ -367,6 +367,8 @@ def test_table_pipeline_reproduces_the_export(client):
     }
     data = client.post("/api/table/pipeline", json=body).json()
     assert (data["database"], data["collection"]) == ("dvagg_test", "docs")
+    assert "// 1. Keep the datasets that match every filter" in data["script"]
+    assert 'getSiblingDB("dvagg_test").getCollection("docs").aggregate([' in data["script"]
 
     docs = list(_collection().aggregate(data["pipeline"]))
     assert docs == [

@@ -14,6 +14,7 @@ from . import pipelines
 from .config import settings
 from .csvutil import safe_filename, stream_csv
 from .db import get_collection
+from .script import render as render_script
 
 STATIC_DIR = Path(__file__).parent / "static"
 MAX_COLUMNS = 20
@@ -176,6 +177,9 @@ def _pipeline_response(coll: Collection, pipeline: pipelines.Pipeline) -> dict:
         "database": coll.database.name,
         "collection": coll.name,
         "pipeline": pipeline,
+        "script": render_script(
+            pipeline, database=coll.database.name, collection=coll.name
+        ),
     }
 
 

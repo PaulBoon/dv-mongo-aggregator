@@ -30,7 +30,7 @@ See [DESIGN.md](DESIGN.md) for the architecture.
 - **Facets:** selecting a field shows its distinct values and counts, top 10 first, with "Show 10 more" and "Show all". The header shows the number of distinct values and how many datasets have or lack the field.
 - **Counting:** a dropdown switches between counting datasets (default, like search facets) and counting every occurrence. Single and array values, and single-object and array compounds, are handled alike.
 - **Export CSV:** downloads the full facet for a field (`value,count`), highest count first.
-- **Show pipeline:** shows the MongoDB aggregation pipeline behind the full facet, with a **Copy** button (see [Viewing and reusing the pipeline](#viewing-and-reusing-the-pipeline)).
+- **Show pipeline:** shows the MongoDB aggregation pipeline behind the full facet (readable mongosh script or JSON), with a **Copy** button (see [Viewing and reusing the pipeline](#viewing-and-reusing-the-pipeline)).
 
 **Aggregate**
 
@@ -115,29 +115,29 @@ Dataset-level cells are computed once per dataset (before the files are unwound)
 | GET | `/api/fields?block=…[&parent=…]` | fields of a block, or children of a compound; with `block=@dataset`, `@datasetVersion` or `@files`, the attributes of those objects (`parent` is a dotted path such as `license` or `dataFile.checksum`) |
 | GET | `/api/facet?block=…&field=…[&child=…&limit=&offset=&mode=]` | values and counts plus totals |
 | GET | `/api/facet/export?block=…&field=…[&child=…&mode=]` | full facet as CSV |
-| GET | `/api/facet/pipeline?block=…&field=…[&child=…&mode=]` | the pipeline behind the full facet: `{database, collection, pipeline}` |
+| GET | `/api/facet/pipeline?block=…&field=…[&child=…&mode=]` | the pipeline behind the full facet: `{database, collection, pipeline, script}` (`script` is the readable mongosh version) |
 | POST | `/api/table` | preview rows: `{columns, filters, rows, limit, offset}` (`rows` is `dataset` or `file`); returns `rowUnit`, `matchingRows`, `totalRows` and `totalDatasets` |
 | POST | `/api/table/export` | all rows as CSV: `{columns, filters, rows}` |
-| POST | `/api/table/pipeline` | the pipeline behind the CSV export (no paging): `{columns, filters, rows}` |
+| POST | `/api/table/pipeline` | the pipeline behind the CSV export (no paging): `{columns, filters, rows}`; same response as the facet pipeline |
 
 ## Viewing and reusing the pipeline
 
-Both the facet view (Explore) and the Aggregate tab have a **Show pipeline** button. It shows the MongoDB aggregation pipeline as JSON, and **Copy** puts it on the clipboard. To run it yourself:
+Both the facet view (Explore) and the Aggregate tab have a **Show pipeline** button. It shows the MongoDB aggregation pipeline in one of two views, chosen with the selector in the header of the box, and **Copy** puts the shown view on the clipboard:
 
-1. In MongoDB Compass, open the collection shown above the pipeline (by default `json_inspect.docs`).
-2. Go to the **Aggregations** tab, switch to **Text** mode, and paste the pipeline.
+- **Readable (mongosh)**, the default: a commented script with one numbered stage per block, the repeated logic moved into small helper functions and the filters and columns as named constants. It is about a quarter of the size of the JSON. Paste it into `mongosh`. See [PIPELINE.md](PIPELINE.md) for how it is built and why the pipeline is nested.
+- **JSON (Compass)**: the plain pipeline. In MongoDB Compass, open the collection shown above the pipeline (by default `json_inspect.docs`), go to the **Aggregations** tab, switch to **Text** mode, and paste it. It also works in `mongosh` with `db.docs.aggregate(<pipeline>)`.
 
-The pipeline is the one the app runs, not an approximation:
+Both views are the same pipeline (the readable script evaluates to exactly the JSON), and it is the one the app runs, not an approximation:
 
 - **Facet:** the full list of values with their counts (`_id` is the value), highest count first. It is what Export CSV uses, so it has no 10-value limit.
 - **Aggregate table:** all matching datasets, with the filters, the joined cells and the persistent ID as `id`. It has no paging, so add a `$limit` stage when you only want a few rows. Its output matches the CSV export row by row; the only difference is that the export prefixes formula-like cells with `'`.
-- The pipeline only uses plain JSON, so it also works in `mongosh` with `db.docs.aggregate(<pipeline>)`.
 
 ## Code layout
 
 Code is in [src/dvagg/](src/dvagg):
 
 - [pipelines.py](src/dvagg/pipelines.py): MongoDB aggregation pipeline builders
+- [script.py](src/dvagg/script.py): renders a pipeline as the readable, commented mongosh script
 - [api.py](src/dvagg/api.py): the routes and request validation
 - [csvutil.py](src/dvagg/csvutil.py): CSV streaming and formula protection
 - [static/](src/dvagg/static): the browser UI (plain HTML, CSS and JavaScript)

@@ -70,40 +70,55 @@ async function copyText(text) {
   area.remove();
 }
 
-// "Show pipeline" toggle plus a box with the MongoDB aggregation pipeline as JSON,
-// ready to paste into Compass. `fetchPipeline` returns {database, collection, pipeline}.
+// "Show pipeline" toggle plus a box with the MongoDB aggregation pipeline. It has two views:
+// a commented mongosh script (readable, the default) and plain JSON to paste into Compass.
+// `fetchPipeline` returns {database, collection, pipeline, script}.
 const pipelineOpen = { facet: false, table: false };
 
 function pipelineView(key, fetchPipeline) {
   const toggle = el("button", { title: "View the MongoDB aggregation pipeline behind this result" });
   const where = el("span");
+  const view = el("select", { title: "How to show the pipeline" },
+    el("option", { value: "script", textContent: "Readable (mongosh)" }),
+    el("option", { value: "json", textContent: "JSON (Compass)" }));
   const copy = el("button", { textContent: "Copy" });
   const code = el("pre");
-  const box = el("div", { className: "pipeline" }, el("header", {}, where, copy), code);
+  const box = el("div", { className: "pipeline" }, el("header", {}, where, view, copy), code);
   let request = 0;
+  let data = null;
 
   function sync() {
     box.hidden = !pipelineOpen[key];
     toggle.textContent = pipelineOpen[key] ? "Hide pipeline" : "Show pipeline";
   }
 
+  function show() {
+    const readable = view.value === "script" && data.script;
+    where.textContent = readable
+      ? `Run on ${data.database}.${data.collection}: paste into mongosh`
+      : `Run on ${data.database}.${data.collection}: paste into the Aggregations tab in Compass (Text mode)`;
+    code.textContent = readable ? data.script : JSON.stringify(data.pipeline, null, 2);
+    copy.disabled = false;
+  }
+
   async function refresh() {
     if (!pipelineOpen[key]) return;
     const current = ++request;
     try {
-      const data = await fetchPipeline();
+      const fetched = await fetchPipeline();
       if (current !== request) return;
-      where.textContent = `Run on ${data.database}.${data.collection}: paste into the Aggregations tab in Compass (Text mode)`;
-      code.textContent = JSON.stringify(data.pipeline, null, 2);
-      copy.disabled = false;
+      data = fetched;
+      show();
     } catch (e) {
       if (current !== request) return;
+      data = null;
       where.textContent = "";
       code.textContent = e.message;
       copy.disabled = true;
     }
   }
 
+  view.addEventListener("change", () => { if (data) show(); });
   toggle.addEventListener("click", () => {
     pipelineOpen[key] = !pipelineOpen[key];
     sync();
