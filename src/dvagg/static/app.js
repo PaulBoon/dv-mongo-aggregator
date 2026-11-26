@@ -62,6 +62,18 @@ const withCollections = (url) => {
   return url;
 };
 
+// Text with every http(s):// value made into a link that opens in a new tab. Table cells hold
+// several values joined with "; ", so each part is checked on its own.
+function linkify(value) {
+  const parts = String(value ?? "").split("; ");
+  return parts.flatMap((part, i) => {
+    const node = /^https?:\/\/\S+$/i.test(part)
+      ? el("a", { href: part, target: "_blank", rel: "noopener noreferrer", textContent: part })
+      : part;
+    return i ? ["; ", node] : [node];
+  });
+}
+
 async function copyText(text) {
   try {
     await navigator.clipboard.writeText(text);
@@ -326,7 +338,7 @@ async function showFacet(path) {
       for (const v of d.values) {
         const bar = el("div", { className: "bar", style: `width:${(v.count / max) * 100}%` });
         tbody.append(el("tr", {},
-          el("td", { className: "v" }, bar, el("span", { textContent: v.value })),
+          el("td", { className: "v" }, bar, el("span", {}, ...linkify(v.value))),
           el("td", { className: "n", textContent: fmt.format(v.count) })));
       }
       loaded += d.values.length;
@@ -492,7 +504,7 @@ async function loadTable(reset) {
     const res = await postJson("/api/table", { ...tableBody(), limit: PAGE, offset: aggLoaded });
     const data = await res.json();
     if (request !== aggRequest) return; // superseded by a newer selection
-    const rows = data.rows.map((r) => el("tr", {}, ...r.map((v) => el("td", { textContent: v }))));
+    const rows = data.rows.map((r) => el("tr", {}, ...r.map((v) => el("td", {}, ...linkify(v)))));
     if (reset) {
       aggTable.replaceChildren(el("table", {},
         el("thead", {}, el("tr", {}, ...data.columns.map((c) => el("th", { textContent: c })))),
