@@ -15,8 +15,16 @@ See [DESIGN.md](DESIGN.md) for the architecture.
 
 **Connection status**
 
-- The page header shows the MongoDB connection (URI with any credentials masked, plus `database.collection`) with a green dot, just before the total number of datasets.
+- The page header shows the MongoDB connection (URI with any credentials masked, plus the database) with a green dot, just before the total number of datasets.
 - If MongoDB cannot be reached, the header turns red and shows the error instead. The status is re-checked every 15 seconds, and the tree loads automatically once the connection is back.
+
+**Collections**
+
+- The **collections selector** in the header lists every collection of the database with its number of documents. Tick one or more and press **Apply**; the choice is remembered in the browser (`localStorage`). Without a choice the configured collection (`DVAGG_COLL_NAME`) is used. A collection whose first document has no Dataverse metadata blocks is shown greyed out and cannot be selected.
+- Several collections are **combined into one set of datasets** for Explore and Aggregate: the tree, the facet counts, the number of datasets and the table all cover the union. Chosen columns and filters are kept when you switch, so the same table can be compared across collections.
+- With more than one collection every dataset has an extra attribute `_collection` (under `dataset`) holding the name of its collection. Use it like any other attribute: facet on it for the number of datasets per collection, filter on it, or add it as a column to see where each row comes from.
+- A dataset that occurs in two collections counts as two datasets: the collections are not deduplicated. The collections of the test database are disjoint (no shared persistent IDs). Documents with the same `_id` in different collections are kept apart.
+- How the union is made is described under [Several collections](#several-collections).
 
 **Explore**
 
@@ -110,7 +118,8 @@ Dataset-level cells are computed once per dataset (before the files are unwound)
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/api/status` | MongoDB connection: `{uri, database, collection, connected, error?}` |
+| GET | `/api/status` | MongoDB connection: `{uri, database, collection, connected, error?}` (`collection` is the configured default) |
+| GET | `/api/collections` | the collections of the database: `{database, default, collections: [{name, count, dataverse}]}` |
 | GET | `/api/blocks` | blocks with dataset counts |
 | GET | `/api/fields?block=…[&parent=…]` | fields of a block, or children of a compound; with `block=@dataset`, `@datasetVersion` or `@files`, the attributes of those objects (`parent` is a dotted path such as `license` or `dataFile.checksum`) |
 | GET | `/api/facet?block=…&field=…[&child=…&limit=&offset=&mode=]` | values and counts plus totals |
@@ -120,12 +129,25 @@ Dataset-level cells are computed once per dataset (before the files are unwound)
 | POST | `/api/table/export` | all rows as CSV: `{columns, filters, rows}` |
 | POST | `/api/table/pipeline` | the pipeline behind the CSV export (no paging): `{columns, filters, rows}`; same response as the facet pipeline |
 
+All endpoints except `/api/status` and `/api/collections` take the collections to work on as a repeated query parameter, for example `/api/blocks?collection=life&collection=ssh` (also for the POST endpoints, next to the JSON body). Without it the configured collection is used; a name that is not a collection of the database (or starts with `system.`) returns 404. The pipeline responses also list the `collections` they cover.
+
+## Several collections
+
+With one collection nothing changes: the pipelines are exactly as described above. With several, the pipeline runs on the first collection and the others are added in front of the usual stages (see `source_stages` in [pipelines.py](src/dvagg/pipelines.py)):
+
+1. `$set` on the first collection and `$unionWith` for every other one, each with the same `$set`, which
+   - adds `_collection`, the name of the collection, and
+   - turns `_id` into `{c: <collection>, i: <original _id>}`.
+2. The normal stages follow unchanged.
+
+Because the `_id` is unique across collections, counting "once per dataset", the stable sort on `_id` for paging, and the per-file rows keep working without any change in the other stages. A union scans every document of every collection, as the single-collection pipelines already do; for the four collections of the test database (19,723 datasets) a facet takes about 0.25 s. The **Show pipeline** views include these stages, so a copied pipeline gives the same result in Compass or `mongosh` (it runs on the first collection).
+
 ## Viewing and reusing the pipeline
 
 Both the facet view (Explore) and the Aggregate tab have a **Show pipeline** button. It shows the MongoDB aggregation pipeline in one of two views, chosen with the selector in the header of the box, and **Copy** puts the shown view on the clipboard:
 
 - **Readable (mongosh)**, the default: a commented script with one numbered stage per block, the repeated logic moved into small helper functions and the filters and columns as named constants. It is about a quarter of the size of the JSON. Paste it into `mongosh`. See [PIPELINE.md](PIPELINE.md) for how it is built and why the pipeline is nested.
-- **JSON (Compass)**: the plain pipeline. In MongoDB Compass, open the collection shown above the pipeline (by default `json_inspect.docs`), go to the **Aggregations** tab, switch to **Text** mode, and paste it. It also works in `mongosh` with `db.docs.aggregate(<pipeline>)`.
+- **JSON (Compass)**: the plain pipeline. In MongoDB Compass, open the collection shown above the pipeline (by default `json_inspect.docs`; with several collections, the first one), go to the **Aggregations** tab, switch to **Text** mode, and paste it. It also works in `mongosh` with `db.docs.aggregate(<pipeline>)`.
 
 Both views are the same pipeline (the readable script evaluates to exactly the JSON), and it is the one the app runs, not an approximation:
 
@@ -136,7 +158,8 @@ Both views are the same pipeline (the readable script evaluates to exactly the J
 
 Code is in [src/dvagg/](src/dvagg):
 
-- [pipelines.py](src/dvagg/pipelines.py): MongoDB aggregation pipeline builders
+- [pipelines.py](src/dvagg/pipelines.py): MongoDB aggregation pipeline builders, including the stages that combine collections
+- [db.py](src/dvagg/db.py): the MongoDB connection and `Source`, the one or more collections a request works on
 - [script.py](src/dvagg/script.py): renders a pipeline as the readable, commented mongosh script
 - [api.py](src/dvagg/api.py): the routes and request validation
 - [csvutil.py](src/dvagg/csvutil.py): CSV streaming and formula protection

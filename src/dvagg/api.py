@@ -13,7 +13,7 @@ from pymongo.errors import PyMongoError
 from . import pipelines
 from .config import settings
 from .csvutil import safe_filename, stream_csv
-from .db import get_collection
+from .db import Source, collection_names, get_collection, get_source
 from .script import render as render_script
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -24,13 +24,13 @@ FILE_ID_FIELD = "dataFile.id"  # always a column when there is one row per file
 
 app = FastAPI(title="dv-mongo-aggregator")
 
-Coll = Annotated[Collection, Depends(get_collection)]
+Coll = Annotated[Source, Depends(get_source)]
 Name = Annotated[str, Query(min_length=1, max_length=200)]
 Mode = Literal["datasets", "occurrences"]
 RowMode = Literal["dataset", "file"]  # what one row of the table is
 
 
-def _run(coll: Collection, pipeline: pipelines.Pipeline) -> list[dict]:
+def _run(coll: Source, pipeline: pipelines.Pipeline) -> list[dict]:
     return list(
         coll.aggregate(pipeline, allowDiskUse=True, maxTimeMS=settings.max_time_ms)
     )
@@ -44,7 +44,7 @@ def _value_type(bson_type: str) -> str:
 
 
 def _require_leaf(
-    coll: Collection, block: str, field: str, child: str | None
+    coll: Source, block: str, field: str, child: str | None
 ) -> dict:
     if pipelines.is_section(block):
         if child is not None:
@@ -68,7 +68,7 @@ def _mask_credentials(uri: str) -> str:
 
 
 @app.get("/api/status")
-def get_status(coll: Coll):
+def get_status(coll: Annotated[Collection, Depends(get_collection)]):
     info = {
         "uri": _mask_credentials(settings.mongo_uri),
         "database": coll.database.name,
@@ -81,6 +81,30 @@ def get_status(coll: Coll):
         reason = re.split(r" \(configured timeouts|, Timeout:", str(e))[0]
         return {**info, "connected": False, "error": f"{type(e).__name__}: {reason}"[:300]}
     return {**info, "connected": True}
+
+
+@app.get("/api/collections")
+def get_collections(default: Annotated[Collection, Depends(get_collection)]):
+    """The collections of the database that can be explored, with their document counts.
+
+    ``dataverse`` is false for a collection whose first document has no metadata blocks.
+    """
+    check = [
+        {"$limit": 1},
+        {"$project": {"_id": 0, "ok": {"$eq": [{"$type": pipelines.BLOCKS_PATH}, "object"]}}},
+    ]
+    found = []
+    for name in collection_names(default.database):
+        coll = default.database[name]
+        first = next(iter(coll.aggregate(check)), None)
+        found.append(
+            {
+                "name": name,
+                "count": coll.estimated_document_count(),
+                "dataverse": bool(first and first["ok"]),
+            }
+        )
+    return {"database": default.database.name, "default": default.name, "collections": found}
 
 
 @app.get("/api/blocks")
@@ -172,13 +196,15 @@ def export_facet(
     )
 
 
-def _pipeline_response(coll: Collection, pipeline: pipelines.Pipeline) -> dict:
+def _pipeline_response(coll: Source, pipeline: pipelines.Pipeline) -> dict:
+    full = coll.pipeline(pipeline)
     return {
         "database": coll.database.name,
         "collection": coll.name,
-        "pipeline": pipeline,
+        "collections": coll.names,
+        "pipeline": full,
         "script": render_script(
-            pipeline, database=coll.database.name, collection=coll.name
+            full, database=coll.database.name, collection=coll.name
         ),
     }
 
@@ -291,7 +317,7 @@ def _table_pipeline(
 
 
 def _table_rows(
-    coll: Collection, req: TableRequest, *, offset: int = 0, limit: int | None = None
+    coll: Source, req: TableRequest, *, offset: int = 0, limit: int | None = None
 ) -> Iterator[list[str]]:
     pipeline, names = _table_pipeline(req, offset=offset, limit=limit)
     cursor = coll.aggregate(pipeline, allowDiskUse=True, maxTimeMS=settings.max_time_ms)
@@ -299,7 +325,7 @@ def _table_rows(
         yield [doc.get("id") or "", *(doc.get(name, "") for name in names)]
 
 
-def _validate(coll: Collection, req: TableRequest) -> None:
+def _validate(coll: Source, req: TableRequest) -> None:
     for c in [*req.columns, *req.filters]:
         _require_leaf(coll, c.block, c.field, c.child)
 

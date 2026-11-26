@@ -20,6 +20,17 @@
     <button id="tab-explore" class="active">Explore</button>
     <button id="tab-aggregate">Aggregate <span id="col-count"></span></button>
   </nav>
+  <details id="collections" class="collections">
+    <summary id="collections-summary" title="Collections to explore">Collections…</summary>
+    <div class="panel">
+      <div id="collections-list"></div>
+      <p class="muted" id="collections-hint">Several collections are combined into one: counts add up, and every dataset gets a <code>_collection</code> attribute.</p>
+      <div class="controls">
+        <button id="collections-apply" type="button">Apply</button>
+        <button id="collections-all" type="button">Select all</button>
+      </div>
+    </div>
+  </details>
   <span id="conn" class="conn" title="Checking MongoDB connection…">MongoDB: checking…</span>
   <span id="total"></span>
   <button id="theme" type="button"></button>

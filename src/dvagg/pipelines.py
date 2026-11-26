@@ -42,6 +42,43 @@ SECTIONS = {
 def is_section(block: str) -> bool:
     return block in SECTIONS
 
+
+# Attribute added to every document when several collections are combined.
+COLLECTION_FIELD = "_collection"
+
+
+def source_stages(names: list[str]) -> Pipeline:
+    """Stages that make the documents of several collections look like one collection.
+
+    The first collection is the one the pipeline runs on; the others are added with
+    ``$unionWith``. Every document gets ``_collection`` (an attribute like any other, so it
+    can be counted, filtered and shown) and an ``_id`` that is unique across collections,
+    so counting "once per dataset" and the stable sort on ``_id`` keep working in every
+    later stage. A single collection needs none of this.
+    """
+    if len(names) < 2:
+        return []
+
+    def mark(name: str) -> dict[str, Any]:
+        return {
+            "$set": {
+                COLLECTION_FIELD: {"$literal": name},
+                "_id": {"c": {"$literal": name}, "i": "$_id"},
+            }
+        }
+
+    first, *others = names
+    return [
+        tag(mark(first), f"Documents of collection {first!r}: note the collection, make _id unique"),
+        *(
+            tag(
+                {"$unionWith": {"coll": name, "pipeline": [mark(name)]}},
+                f"Add the documents of collection {name!r}, marked the same way",
+            )
+            for name in others
+        ),
+    ]
+
 BLOCKS_PATH = "$datasetVersion.metadataBlocks"
 
 

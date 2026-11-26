@@ -762,3 +762,118 @@ def test_row_mode_is_validated(client):
     assert r.status_code == 422
     # the default stays one row per dataset
     assert client.post("/api/table", json={"columns": [col("title")]}).json()["rowUnit"] == "datasets"
+
+
+@pytest.fixture
+def more(client):
+    """A second collection; its first document has the same _id as one in ``docs``."""
+    database = _collection().database
+    clashing_id = _collection().find_one({"persistentUrl": "pid:1"})["_id"]
+    database["more"].insert_many(
+        [
+            {**doc([cv("language", ["English"])]), "_id": clashing_id, "persistentUrl": "pid:m0"},
+            {**doc([cv("language", "French")]), "persistentUrl": "pid:m1"},
+        ]
+    )
+    database["notes"].insert_one({"text": "not a Dataverse export"})
+    yield database["more"]
+    database["more"].drop()
+    database["notes"].drop()
+
+
+def several(*names):
+    return [("collection", n) for n in names]
+
+
+def test_collections_are_listed(client, more):
+    data = client.get("/api/collections").json()
+    assert (data["database"], data["default"]) == ("dvagg_test", "docs")
+    assert {c["name"]: (c["count"], c["dataverse"]) for c in data["collections"]} == {
+        "docs": (4, True),
+        "more": (2, True),
+        "notes": (1, False),
+    }
+
+
+def test_unknown_collections_are_rejected(client, more):
+    for name in ("nope", "system.views", "$cmd"):
+        assert client.get("/api/blocks", params={"collection": name}).status_code == 404
+    assert client.get("/api/blocks", params=several("docs", "nope")).status_code == 404
+
+
+def test_one_collection_is_not_combined(client, more):
+    assert client.get("/api/blocks", params={"collection": "more"}).json()["total"] == 2
+    assert client.get("/api/blocks", params={"collection": "docs"}).json() == client.get("/api/blocks").json()
+    path = {"block": "citation", "field": "language"}
+    for params in ({}, {"collection": "docs"}):
+        data = client.get("/api/facet/pipeline", params={**path, **params}).json()
+        assert data["collections"] == ["docs"]
+        assert not any("$unionWith" in stage for stage in data["pipeline"])
+        assert not any("_collection" in str(stage) for stage in data["pipeline"])
+
+
+def test_facet_over_several_collections(client, more):
+    data = client.get(
+        "/api/facet", params=[("block", "citation"), ("field", "language"), *several("docs", "more")]
+    ).json()
+    assert data["values"] == [
+        {"value": "English", "count": 3},
+        {"value": "Dutch", "count": 2},
+        {"value": "French", "count": 1},
+    ]
+    # The document of ``more`` that has the _id of one in ``docs`` is still its own dataset.
+    assert (data["totalDatasets"], data["datasetsWithValue"], data["datasetsWithoutValue"]) == (6, 5, 1)
+
+    blocks = client.get("/api/blocks", params=several("docs", "more")).json()
+    assert blocks["total"] == 6
+    assert blocks["blocks"][0] == {"name": "citation", "count": 5}
+
+
+def test_collection_is_an_attribute_when_combined(client, more):
+    fields = client.get("/api/fields", params=[("block", "@dataset"), *several("docs", "more")]).json()["fields"]
+    assert [f["count"] for f in fields if f["name"] == "_collection"] == [6]
+    single = client.get("/api/fields", params={"block": "@dataset"}).json()["fields"]
+    assert "_collection" not in [f["name"] for f in single]
+
+    facet = client.get(
+        "/api/facet", params=[("block", "@dataset"), ("field", "_collection"), *several("docs", "more")]
+    ).json()
+    assert facet["values"] == [{"value": "docs", "count": 4}, {"value": "more", "count": 2}]
+
+
+def test_table_over_several_collections(client, more):
+    body = {
+        "columns": [col("language"), {"block": "@dataset", "field": "_collection"}],
+        "filters": [col("language")],
+    }
+    params = several("docs", "more")
+    data = client.post("/api/table", params=params, json=body).json()
+    assert data["columns"] == ["id", "language", "_collection"]
+    assert data["rows"] == [
+        ["pid:0", "English; Dutch", "docs"],
+        ["pid:1", "English", "docs"],
+        ["pid:2", "Dutch", "docs"],
+        ["pid:m0", "English", "more"],
+        ["pid:m1", "French", "more"],
+    ]
+    assert (data["matchingRows"], data["totalRows"], data["totalDatasets"]) == (5, 6, 6)
+
+    page = client.post("/api/table", params=params, json={**body, "limit": 2, "offset": 3}).json()
+    assert [r[0] for r in page["rows"]] == ["pid:m0", "pid:m1"]
+
+    pipeline = client.post("/api/table/pipeline", params=params, json=body).json()
+    assert pipeline["collections"] == ["docs", "more"]
+    assert "$unionWith" in str(pipeline["pipeline"][1])
+    assert "Add the documents of collection 'more'" in pipeline["script"]
+    docs = list(_collection().aggregate(pipeline["pipeline"]))
+    assert [d["id"] for d in docs] == [r[0] for r in data["rows"]]
+
+    exported = list(csv.reader(client.post("/api/table/export", params=params, json=body).text.splitlines()))
+    assert exported[1:] == data["rows"]
+
+
+def test_files_over_several_collections(client, more):
+    body = {"columns": [files_col("label")], "rows": "file"}
+    one = client.post("/api/table", json=body).json()
+    both = client.post("/api/table", params=several("docs", "more"), json=body).json()
+    assert both["totalRows"] == one["totalRows"] == 4  # ``more`` has no files

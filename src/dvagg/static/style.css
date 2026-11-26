@@ -78,6 +78,17 @@ body.aggregate .pick { display:inline; }
 body.aggregate .filter-btn { display:inline; }
 .filter-btn.on { color:var(--on-accent); background:var(--accent); border-color:var(--accent); }
 #theme { flex:none; }
+.collections { position:relative; flex:none; align-self:center; }
+.collections summary { font:inherit; padding:.25rem .7rem; border:1px solid var(--line); background:var(--control); border-radius:4px; cursor:pointer; white-space:nowrap; list-style:none; }
+.collections summary::-webkit-details-marker { display:none; }
+.collections summary::after { content:" ▾"; color:var(--muted); }
+.collections[open] summary, .collections summary:hover { border-color:var(--accent); }
+.collections .panel { position:absolute; z-index:10; top:100%; left:0; margin-top:.3rem; min-width:18rem; max-width:26rem; max-height:70vh; overflow:auto; padding:.5rem .7rem; background:var(--bg); border:1px solid var(--line); border-radius:6px; box-shadow:0 4px 14px rgba(0,0,0,.18); }
+.collections label { display:flex; gap:.5rem; align-items:baseline; padding:2px 0; cursor:pointer; }
+.collections label.off { color:var(--muted); cursor:default; }
+.collections label .count { margin-left:auto; color:var(--muted); font-variant-numeric:tabular-nums; }
+.collections p { margin:.4rem 0 0; font-size:.85em; }
+.collections .controls { margin:.5rem 0 0; }
 #agg-table { overflow-x:auto; }
 #agg-table table { max-width:none; width:auto; }
 #agg-table th { text-align:left; padding:3px 8px; border-bottom:2px solid var(--line); white-space:nowrap; }

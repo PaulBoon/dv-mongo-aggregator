@@ -45,7 +45,7 @@ function el(tag, props = {}, ...kids) {
 }
 
 async function api(path, params = {}) {
-  const url = new URL(path, location.origin);
+  const url = withCollections(new URL(path, location.origin));
   for (const [k, v] of Object.entries(params)) if (v != null) url.searchParams.set(k, v);
   const res = await fetch(url);
   if (!res.ok) {
@@ -54,6 +54,13 @@ async function api(path, params = {}) {
   }
   return res.json();
 }
+
+// The collections in use: every request names them (repeated `collection` parameter).
+let selected = []; // empty until known: the server then uses its default collection
+const withCollections = (url) => {
+  for (const name of selected) url.searchParams.append("collection", name);
+  return url;
+};
 
 async function copyText(text) {
   try {
@@ -233,16 +240,19 @@ function sectionNodes(block, items, parentField) {
 
 // A titled tree section. Built immediately; its attributes fill in as soon as they arrive
 // (the files scan in particular takes a moment).
-function attributeSection(block) {
+function attributeSection(block, gen) {
   const { title, tip } = SECTIONS[block];
   const list = el("ul", {}, el("li", { className: "muted", textContent: "Loading…" }));
   api("/api/fields", { block })
     .then(({ fields }) => {
+      if (gen !== generation) return; // the collections changed meanwhile
       list.replaceChildren(...(fields.length
         ? sectionNodes(block, fields, null)
         : [el("li", { className: "muted", textContent: "No attributes found" })]));
     })
-    .catch((e) => list.replaceChildren(el("li", { className: "error", textContent: e.message })));
+    .catch((e) => {
+      if (gen === generation) list.replaceChildren(el("li", { className: "error", textContent: e.message }));
+    });
   return treeSection(title, tip, list);
 }
 
@@ -257,12 +267,16 @@ function treeSection(title, tip, list) {
   return el("div", { className: "tree-section" }, heading, list);
 }
 
+let generation = 0; // counts tree (re)loads, so answers for earlier collections are dropped
+
 async function loadTree() {
+  const gen = generation;
   // Start the attribute sections right away so they load in parallel with the blocks.
-  const dataset = attributeSection("@dataset");
-  const version = attributeSection("@datasetVersion");
-  const files = attributeSection("@files");
+  const dataset = attributeSection("@dataset", gen);
+  const version = attributeSection("@datasetVersion", gen);
+  const files = attributeSection("@files", gen);
   const data = await api("/api/blocks");
+  if (gen !== generation) return;
   document.getElementById("total").textContent = `${fmt.format(data.total)} datasets`;
   const nodes = data.blocks.map((b) =>
     makeNode(b.name, b.count, null, null, async () =>
@@ -275,8 +289,10 @@ async function loadTree() {
 }
 
 function exportUrl({ block, field, child }) {
-  const url = new URL("/api/facet/export", location.origin);
-  url.search = new URLSearchParams({ block, field, ...(child ? { child } : {}), mode });
+  const url = withCollections(new URL("/api/facet/export", location.origin));
+  for (const [k, v] of Object.entries({ block, field, ...(child ? { child } : {}), mode })) {
+    url.searchParams.set(k, v);
+  }
   return url.toString();
 }
 
@@ -443,7 +459,7 @@ function updateHints() {
 }
 
 async function postJson(path, body) {
-  const res = await fetch(path, {
+  const res = await fetch(withCollections(new URL(path, location.origin)), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -529,14 +545,103 @@ let treeLoaded = false;
 let treeLoading = null;
 
 function loadTreeOnce() {
-  treeLoading ??= loadTree()
-    .then(() => { treeLoaded = true; })
+  if (treeLoading) return treeLoading;
+  const gen = generation;
+  const run = loadCollections()
+    .then(loadTree)
+    .then(() => { if (gen === generation) treeLoaded = true; })
     .catch((e) => {
-      tree.replaceChildren(el("p", { className: "error", textContent: e.message }));
+      if (gen === generation) tree.replaceChildren(el("p", { className: "error", textContent: e.message }));
     })
-    .finally(() => { treeLoading = null; });
-  return treeLoading;
+    .finally(() => { if (treeLoading === run) treeLoading = null; });
+  treeLoading = run;
+  return run;
 }
+
+// ---- Collections: one or several, combined into one set of datasets ----
+const COLLECTIONS_KEY = "dvagg-collections";
+const collectionsBox = document.getElementById("collections");
+const collectionsSummary = document.getElementById("collections-summary");
+const collectionsList = document.getElementById("collections-list");
+const collectionsApply = document.getElementById("collections-apply");
+let collectionsLoaded = false;
+
+const checkedCollections = () =>
+  [...collectionsList.querySelectorAll("input:checked")].map((box) => box.value);
+
+function syncCollectionButtons() {
+  const wanted = checkedCollections();
+  collectionsApply.disabled = !wanted.length || wanted.join() === selected.join();
+}
+
+function describeSelection() {
+  const total = collectionsList.querySelectorAll("input").length;
+  collectionsSummary.textContent = !selected.length ? "Collections…"
+    : selected.length === 1 ? selected[0]
+    : selected.length === total ? `all ${total} collections`
+    : `${selected[0]} + ${selected.length - 1} more`;
+  collectionsSummary.title = `Collections in use: ${selected.join(", ")}`;
+}
+
+function showCollectionChoices() {
+  for (const box of collectionsList.querySelectorAll("input")) box.checked = selected.includes(box.value);
+  syncCollectionButtons();
+}
+
+async function loadCollections() {
+  if (collectionsLoaded) return;
+  const data = await api("/api/collections");
+  const usable = data.collections.filter((c) => c.dataverse).map((c) => c.name);
+  let saved = [];
+  try { saved = JSON.parse(localStorage.getItem(COLLECTIONS_KEY)) ?? []; } catch { /* nothing saved */ }
+  saved = saved.filter((name) => usable.includes(name));
+  selected = saved.length ? saved : usable.includes(data.default) ? [data.default] : usable.slice(0, 1);
+  collectionsList.replaceChildren(...data.collections.map((c) => {
+    const box = el("input", { type: "checkbox", value: c.name, disabled: !c.dataverse });
+    box.addEventListener("change", syncCollectionButtons);
+    return el("label", {
+      className: c.dataverse ? "" : "off",
+      title: c.dataverse ? "" : "Its first document has no Dataverse metadata blocks",
+    }, box, el("span", { textContent: c.name }), el("span", { className: "count", textContent: fmt.format(c.count) }));
+  }));
+  showCollectionChoices();
+  describeSelection();
+  collectionsLoaded = true;
+}
+
+function applyCollections() {
+  selected = checkedCollections();
+  try { localStorage.setItem(COLLECTIONS_KEY, JSON.stringify(selected)); } catch { /* not remembered */ }
+  collectionsBox.open = false;
+  describeSelection();
+  syncCollectionButtons();
+  // Start over with the new collections. Chosen columns and filters are kept, so the
+  // same table can be compared across collections.
+  generation++;
+  treeLoaded = false;
+  checkboxes.clear();
+  filterButtons.clear();
+  selectedNode = null;
+  tree.replaceChildren(el("p", { className: "muted", textContent: "Loading…" }));
+  detail.replaceChildren(el("p", { className: "muted", textContent: "Select a field in the tree to see its values." }));
+  document.getElementById("total").textContent = "";
+  treeLoading = null;
+  loadTreeOnce();
+  loadTable(true);
+}
+
+collectionsApply.addEventListener("click", applyCollections);
+document.getElementById("collections-all").addEventListener("click", () => {
+  for (const box of collectionsList.querySelectorAll("input:not(:disabled)")) box.checked = true;
+  syncCollectionButtons();
+});
+// Close the panel when clicking elsewhere; unapplied changes are dropped.
+document.addEventListener("click", (e) => {
+  if (collectionsBox.open && !collectionsBox.contains(e.target)) {
+    collectionsBox.open = false;
+    showCollectionChoices();
+  }
+});
 
 const conn = document.getElementById("conn");
 
@@ -547,7 +652,7 @@ async function checkConnection() {
   } catch (e) {
     s = { connected: false, error: `Cannot reach the server: ${e.message}`, uri: "", database: "", collection: "" };
   }
-  const target = `${s.uri} · ${s.database}.${s.collection}`;
+  const target = `${s.uri} · ${s.database}`;
   conn.classList.toggle("ok", s.connected);
   conn.classList.toggle("fail", !s.connected);
   conn.textContent = s.connected ? `MongoDB: ${target}` : `MongoDB connection failed: ${s.uri} — ${s.error}`;

@@ -45,6 +45,10 @@ PIPELINES = {
     "file table": pipelines.table(COLUMNS, NAMES, filters=FILTERS, rows="file"),
     "facet of a child": pipelines.facet_all("citation", "author", "authorName"),
     "facet of a file attribute": pipelines.facet_all("@files", "dataFile.checksum.type", by_dataset=False),
+    "several collections": [
+        *pipelines.source_stages(["docs", "life", "phys"]),
+        *pipelines.table(COLUMNS[:2], NAMES[:2], filters=FILTERS[:1], limit=5),
+    ],
     "hostile names": pipelines.table(
         [("citation", HOSTILE, None)], ["a"], filters=[("citation", HOSTILE, None, (HOSTILE,))]
     ),
