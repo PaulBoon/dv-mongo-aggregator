@@ -61,14 +61,24 @@ uv run uvicorn dvagg.api:app --reload      # http://127.0.0.1:8000
 uv run pytest                              # needs MongoDB on localhost:27017
 ```
 
-Settings (environment variables; defaults are the values listed below):
+Settings can be provided in a `config.yaml` file in the working directory:
 
-| Variable | Default |
-|---|---|
-| `DVAGG_MONGO_URI` | `mongodb://localhost:27017` |
-| `DVAGG_DB_NAME` | `json_inspect` |
-| `DVAGG_COLL_NAME` | `docs` |
-| `DVAGG_MAX_TIME_MS` | `60000` |
+```yaml
+mongo_uri: mongodb://localhost:27017
+db_name: json_inspect
+coll_name: docs
+max_time_ms: 60000
+```
+
+Set `DVAGG_CONFIG_FILE` to use a different path. Environment variables override
+values from the YAML file, which in turn override the defaults:
+
+| YAML key | Environment variable | Default |
+|---|---|---|
+| `mongo_uri` | `DVAGG_MONGO_URI` | `mongodb://localhost:27017` |
+| `db_name` | `DVAGG_DB_NAME` | `json_inspect` |
+| `coll_name` | `DVAGG_COLL_NAME` | `docs` |
+| `max_time_ms` | `DVAGG_MAX_TIME_MS` | `60000` |
 
 ## Behaviour and limitations
 
