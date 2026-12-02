@@ -57,9 +57,44 @@ Verified against the real database (9,578 datasets): block and `language` counts
 
 ```bash
 uv sync
-uv run uvicorn dvagg.api:app --reload      # http://127.0.0.1:8000
+uv run uvicorn dvagg.api:app --reload            # http://127.0.0.1:8000
 uv run pytest                              # needs MongoDB on localhost:27017
 ```
+
+### Docker
+
+Build and run the application with Docker Compose:
+
+```bash
+docker compose up --build
+```
+
+The UI is available at <http://127.0.0.1:8000>. By default, the container joins
+the external Docker network `json-metadata_default` and connects to its
+`mongodb` service on port `27017`. If MongoDB uses another network or service
+name, override the URI and network:
+
+```bash
+DVAGG_MONGO_NETWORK=other-compose_default \
+DVAGG_MONGO_URI=mongodb://database:27017 \
+DVAGG_PORT=18000 \
+docker compose up
+```
+
+The MongoDB network must already exist. Create both projects on the same
+network when MongoDB is managed by another Compose project.
+
+To use YAML configuration in a container, mount the file read-only and point
+the application at it:
+
+```bash
+docker run --rm -p 8000:8000 \
+  -v "$PWD/config.yaml:/app/config.yaml:ro" \
+  dv-mongo-aggregator-dvagg
+```
+
+The application image runs as an unprivileged user. `DVAGG_*` environment
+variables still take precedence over values in the mounted file.
 
 Settings can be provided in a `config.yaml` file in the working directory:
 

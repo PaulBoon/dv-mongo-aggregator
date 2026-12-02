@@ -1,0 +1,19 @@
+services:
+  dvagg:
+    build: .
+    ports:
+      - "${DVAGG_PORT:-8000}:8000"
+    environment:
+      DVAGG_MONGO_URI: "${DVAGG_MONGO_URI:-mongodb://mongodb:27017}"
+      DVAGG_DB_NAME: "${DVAGG_DB_NAME:-json_inspect}"
+      DVAGG_COLL_NAME: "${DVAGG_COLL_NAME:-docs}"
+      DVAGG_MAX_TIME_MS: "${DVAGG_MAX_TIME_MS:-60000}"
+    networks:
+      - default
+      - mongo
+    restart: unless-stopped
+
+networks:
+  mongo:
+    name: "${DVAGG_MONGO_NETWORK:-json-metadata_default}"
+    external: true
