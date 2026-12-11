@@ -36,7 +36,11 @@
   <button id="theme" type="button"></button>
 </header>
 <main>
-  <nav id="tree" aria-label="Metadata structure"><p class="muted">Loading…</p></nav>
+  <nav id="tree" aria-label="Metadata structure">
+    <p class="loading muted" role="status" aria-label="Loading">
+      <span class="spinner" aria-hidden="true"></span>Loading…
+    </p>
+  </nav>
   <section id="explore" aria-label="Explore metadata">
     <section id="detail" aria-label="Field values">
       <h2 id="explore-title">Explore</h2>
