@@ -234,10 +234,30 @@ def section_fields(block: str, parent: list[str]) -> Pipeline:
     """Attributes found under ``parent`` in the section's objects, counted once per dataset."""
     section = SECTIONS[block]
     if section.many:
+        object_at_parent = {
+            "$let": {
+                "vars": {"o": _navigate("$$this", parent)},
+                "in": {
+                    "$cond": [
+                        {"$eq": [{"$type": "$$o"}, "object"]},
+                        "$$o",
+                        {},
+                    ]
+                },
+            }
+        }
         stages: Pipeline = [
-            {"$project": {"f": section.root}},
-            {"$unwind": "$f"},
-            {"$project": {"o": _navigate("$f", parent)}},
+            {
+                "$project": {
+                    "o": {
+                        "$reduce": {
+                            "input": section.root,
+                            "initialValue": {},
+                            "in": {"$mergeObjects": ["$$value", object_at_parent]},
+                        }
+                    }
+                }
+            },
         ]
     else:
         stages = [{"$project": {"o": _navigate(section.root, parent)}}]
@@ -249,7 +269,12 @@ def section_fields(block: str, parent: list[str]) -> Pipeline:
         {"$unwind": "$kv"},
         {"$match": {"kv.v": {"$ne": None}}},
         *hidden,
-        {"$group": {"_id": {"d": "$_id", "k": "$kv.k"}, "t": {"$first": {"$type": "$kv.v"}}}},
+        {
+            "$group": {
+                "_id": {"d": "$_id", "k": "$kv.k"},
+                "t": {"$first": {"$type": "$kv.v"}},
+            }
+        },
         {"$group": {"_id": "$_id.k", "count": {"$sum": 1}, "type": {"$first": "$t"}}},
         {"$sort": {"count": -1, "_id": 1}},
         {"$project": {"_id": 0, "name": "$_id", "count": 1, "type": 1}},

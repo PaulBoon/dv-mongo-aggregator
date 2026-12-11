@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from pymongo import MongoClient
 from pymongo.errors import PyMongoError
 
+from dvagg import pipelines
 from dvagg.api import app
 from dvagg.db import get_collection
 
@@ -437,6 +438,13 @@ def test_files_attributes_are_discovered_per_level(client):
     assert set(fields("dataFile.checksum")) == {"type", "value"}
     assert fields("label") == {}  # not an object
     assert fields("nope") == {}
+
+
+def test_file_attribute_discovery_folds_each_dataset_before_unwinding_keys():
+    pipeline = pipelines.section_fields(FILES, ["dataFile"])
+    folded = pipeline[0]["$project"]["o"]
+    assert "$reduce" in folded
+    assert all(stage.get("$unwind") != "$f" for stage in pipeline)
 
 
 def test_files_facet_counts_datasets_or_occurrences(client):
