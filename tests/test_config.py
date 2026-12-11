@@ -15,11 +15,16 @@ def clear_setting_env(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
-def test_default_database(monkeypatch, tmp_path):
+def test_defaults(monkeypatch, tmp_path):
     clear_setting_env(monkeypatch)
     monkeypatch.chdir(tmp_path)
 
-    assert Settings().db_name == "dv_metadata"
+    assert Settings().model_dump() == {
+        "mongo_uri": "mongodb://localhost:27017",
+        "db_name": "dv_metadata",
+        "coll_name": "docs",
+        "max_time_ms": 300_000,
+    }
 
 
 def test_settings_load_yaml_file(monkeypatch, tmp_path):

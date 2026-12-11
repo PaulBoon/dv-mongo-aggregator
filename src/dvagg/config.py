@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     mongo_uri: str = "mongodb://localhost:27017"
     db_name: str = "dv_metadata"
     coll_name: str = "docs"
-    max_time_ms: int = 60_000
+    max_time_ms: int = 300_000
 
     @classmethod
     def settings_customise_sources(

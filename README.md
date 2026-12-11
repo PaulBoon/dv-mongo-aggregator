@@ -106,7 +106,7 @@ Settings can be provided in a `config.yaml` file in the working directory:
 mongo_uri: mongodb://localhost:27017
 db_name: dv_metadata
 coll_name: docs
-max_time_ms: 60000
+max_time_ms: 300000
 ```
 
 Set `DVAGG_CONFIG_FILE` to use a different path. Environment variables override
@@ -117,7 +117,12 @@ values from the YAML file, which in turn override the defaults:
 | `mongo_uri` | `DVAGG_MONGO_URI` | `mongodb://localhost:27017` |
 | `db_name` | `DVAGG_DB_NAME` | `dv_metadata` |
 | `coll_name` | `DVAGG_COLL_NAME` | `docs` |
-| `max_time_ms` | `DVAGG_MAX_TIME_MS` | `60000` |
+| `max_time_ms` | `DVAGG_MAX_TIME_MS` | `300000` |
+
+`max_time_ms` is passed to MongoDB as the aggregation `maxTimeMS`. Increase it
+for unusually large collections; queries are still bounded rather than allowed
+to run indefinitely. Environment variables and YAML configuration override the
+default.
 
 ## Behaviour and limitations
 
