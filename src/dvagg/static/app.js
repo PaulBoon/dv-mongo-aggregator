@@ -622,7 +622,7 @@ function setView(next) {
   document.body.classList.toggle("aggregate", next === "aggregate");
   document.getElementById("tab-explore").classList.toggle("active", next === "explore");
   document.getElementById("tab-aggregate").classList.toggle("active", next === "aggregate");
-  detail.hidden = next !== "explore";
+  document.getElementById("explore").hidden = next !== "explore";
   document.getElementById("aggregate").hidden = next !== "aggregate";
 }
 
