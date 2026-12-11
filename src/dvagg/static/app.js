@@ -44,6 +44,22 @@ function el(tag, props = {}, ...kids) {
   return e;
 }
 
+function loading(tag = "li") {
+  return el(
+    tag,
+    { className: "loading muted", role: "status", ariaLabel: "Loading" },
+    el("span", { className: "spinner", ariaHidden: "true" }),
+    "Loading…",
+  );
+}
+
+function setButtonLoading(button, on) {
+  button.classList.toggle("is-loading", on);
+  button.disabled = on;
+  if (on) button.setAttribute("aria-busy", "true");
+  else button.removeAttribute("aria-busy");
+}
+
 async function api(path, params = {}) {
   const url = withCollections(new URL(path, location.origin));
   for (const [k, v] of Object.entries(params)) if (v != null) url.searchParams.set(k, v);
@@ -123,6 +139,15 @@ function pipelineView(key, fetchPipeline) {
   async function refresh() {
     if (!pipelineOpen[key]) return;
     const current = ++request;
+    toggle.classList.add("is-loading");
+    toggle.setAttribute("aria-busy", "true");
+    where.classList.add("loading");
+    where.replaceChildren(
+      el("span", { className: "spinner", ariaHidden: "true" }),
+      "Loading pipeline…",
+    );
+    code.textContent = "";
+    copy.disabled = true;
     try {
       const fetched = await fetchPipeline();
       if (current !== request) return;
@@ -134,6 +159,12 @@ function pipelineView(key, fetchPipeline) {
       where.textContent = "";
       code.textContent = e.message;
       copy.disabled = true;
+    } finally {
+      if (current === request) {
+        toggle.classList.remove("is-loading");
+        toggle.removeAttribute("aria-busy");
+        where.classList.remove("loading");
+      }
     }
   }
 
@@ -205,7 +236,7 @@ function makeNode(label, count, info, path, loadChildren, tip) {
       if (kids) {
         kids.hidden = !kids.hidden;
       } else {
-        kids = el("ul", {}, el("li", { className: "muted", textContent: "Loading…" }));
+        kids = el("ul", {}, loading());
         li.append(kids);
         try {
           kids.replaceChildren(...(await loadChildren()));
@@ -254,7 +285,7 @@ function sectionNodes(block, items, parentField) {
 // (the files scan in particular takes a moment).
 function attributeSection(block, gen) {
   const { title, tip } = SECTIONS[block];
-  const list = el("ul", {}, el("li", { className: "muted", textContent: "Loading…" }));
+  const list = el("ul", {}, loading());
   api("/api/fields", { block })
     .then(({ fields }) => {
       if (gen !== generation) return; // the collections changed meanwhile
@@ -329,9 +360,20 @@ async function showFacet(path) {
   const controls = el("div", { className: "controls" }, more, all, modeSel, exp, pipe.toggle);
   detail.replaceChildren(el("h2", { textContent: title }), stats, controls, pipe.box, msg, el("table", {}, tbody));
 
-  async function load(limit) {
+  async function load(limit, trigger = null) {
+    const previousStats = stats.textContent;
     msg.textContent = "";
     more.disabled = all.disabled = true;
+    stats.classList.add("loading");
+    stats.setAttribute("aria-busy", "true");
+    stats.replaceChildren(
+      el("span", { className: "spinner", ariaHidden: "true" }),
+      loaded ? "Loading more values…" : "Loading values and counts…",
+    );
+    if (trigger) {
+      trigger.classList.add("is-loading");
+      trigger.setAttribute("aria-busy", "true");
+    }
     try {
       const d = await api("/api/facet", { ...path, limit, offset: loaded, mode });
       if (loaded === 0) max = Math.max(d.values[0]?.count ?? 1, 1);
@@ -349,13 +391,22 @@ async function showFacet(path) {
       more.textContent = `Show ${Math.min(PAGE, d.distinctValues - loaded) || PAGE} more`;
     } catch (e) {
       msg.textContent = e.message;
+      more.disabled = all.disabled = false;
+      stats.textContent = previousStats || "Values and counts unavailable.";
+    } finally {
+      stats.classList.remove("loading");
+      stats.removeAttribute("aria-busy");
+      if (trigger) {
+        trigger.classList.remove("is-loading");
+        trigger.removeAttribute("aria-busy");
+      }
     }
   }
 
   exp.href = exportUrl(path);
   modeSel.addEventListener("change", () => { mode = modeSel.value; showFacet(path); });
-  more.addEventListener("click", () => load(PAGE));
-  all.addEventListener("click", () => load(10000));
+  more.addEventListener("click", () => load(PAGE, more));
+  all.addEventListener("click", () => load(10000, all));
   await load(PAGE);
 }
 
@@ -490,16 +541,30 @@ const exportButton = document.getElementById("export");
 
 async function loadTable(reset) {
   const request = ++aggRequest;
+  const previousStats = aggStats.textContent;
   aggMsg.textContent = "";
   if (reset) aggLoaded = 0;
   if (reset) aggPipe.refresh();
-  exportButton.disabled = !columns.length;
   if (!columns.length) {
+    exportButton.disabled = true;
+    aggMore.classList.remove("is-loading");
+    aggMore.removeAttribute("aria-busy");
     aggTable.replaceChildren();
     aggStats.textContent = "";
+    aggStats.classList.remove("loading");
+    aggStats.removeAttribute("aria-busy");
     aggMore.hidden = true;
     return;
   }
+  aggMore.disabled = true;
+  exportButton.disabled = true;
+  setButtonLoading(aggMore, !reset);
+  aggStats.classList.add("loading");
+  aggStats.setAttribute("aria-busy", "true");
+  aggStats.replaceChildren(
+    el("span", { className: "spinner", ariaHidden: "true" }),
+    reset ? "Loading rows and counts…" : "Loading more rows…",
+  );
   try {
     const res = await postJson("/api/table", { ...tableBody(), limit: PAGE, offset: aggLoaded });
     const data = await res.json();
@@ -519,13 +584,26 @@ async function loadTable(reset) {
       ` · ${columns.length} column${columns.length === 1 ? "" : "s"}`;
     aggMore.hidden = aggLoaded >= data.matchingRows;
   } catch (e) {
-    if (request === aggRequest) aggMsg.textContent = e.message;
+    if (request === aggRequest) {
+      aggMsg.textContent = e.message;
+      aggStats.textContent = previousStats || "Results unavailable.";
+    }
+  } finally {
+    if (request === aggRequest) {
+      aggStats.classList.remove("loading");
+      aggStats.removeAttribute("aria-busy");
+      aggMore.classList.remove("is-loading");
+      aggMore.removeAttribute("aria-busy");
+      aggMore.disabled = false;
+      exportButton.disabled = !columns.length;
+    }
   }
 }
 
 async function exportTable() {
   if (!columns.length) return;
   aggMsg.textContent = "";
+  setButtonLoading(exportButton, true);
   try {
     const blob = await (await postJson("/api/table/export", tableBody())).blob();
     const a = el("a", { href: URL.createObjectURL(blob), download: "datasets.csv" });
@@ -533,6 +611,9 @@ async function exportTable() {
     URL.revokeObjectURL(a.href);
   } catch (e) {
     aggMsg.textContent = e.message;
+  } finally {
+    setButtonLoading(exportButton, false);
+    exportButton.disabled = !columns.length;
   }
 }
 
@@ -636,7 +717,7 @@ function applyCollections() {
   checkboxes.clear();
   filterButtons.clear();
   selectedNode = null;
-  tree.replaceChildren(el("p", { className: "muted", textContent: "Loading…" }));
+  tree.replaceChildren(loading("p"));
   detail.replaceChildren(el("p", { className: "muted", textContent: "Select a field in the tree to see its values." }));
   document.getElementById("total").textContent = "";
   treeLoading = null;

@@ -18,6 +18,12 @@ main { display:grid; grid-template-columns:minmax(260px, 30%) 1fr; height:calc(1
 #tree { overflow:auto; padding:.5rem; border-right:1px solid var(--line); }
 #detail { overflow:auto; padding:1rem 1.5rem; }
 .muted { color:var(--muted); }
+.loading { display:flex; align-items:center; gap:.45rem; }
+.spinner { display:inline-block; width:.85em; height:.85em; flex:none; border:2px solid var(--line); border-top-color:var(--accent); border-radius:50%; animation:spin .8s linear infinite; }
+@keyframes spin { to { transform:rotate(360deg); } }
+@media (prefers-reduced-motion:reduce) {
+  .spinner, button.is-loading::before { animation:none; }
+}
 ul { list-style:none; margin:0; padding-left:1.1rem; }
 #tree > ul { padding-left:0; }
 .tree-section ul { padding-left:0; }
@@ -39,6 +45,7 @@ button, select, .btn { font:inherit; padding:.25rem .7rem; border:1px solid var(
 textarea, input[type="text"], input:not([type]) { background:var(--control); color:inherit; border:1px solid var(--line); border-radius:4px; }
 button:hover, .btn:hover { border-color:var(--accent); color:var(--accent); }
 button:disabled { opacity:.5; cursor:default; }
+button.is-loading::before { content:""; display:inline-block; width:.8em; height:.8em; margin-right:.4rem; vertical-align:-.08em; border:2px solid var(--line); border-top-color:currentColor; border-radius:50%; animation:spin .8s linear infinite; }
 table { border-collapse:collapse; width:100%; max-width:900px; }
 td { padding:3px 6px; border-bottom:1px solid var(--row-line); vertical-align:top; }
 td.n { text-align:right; font-variant-numeric:tabular-nums; width:6em; }

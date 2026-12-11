@@ -102,7 +102,7 @@ Settings can be provided in a `config.yaml` file in the working directory:
 
 ```yaml
 mongo_uri: mongodb://localhost:27017
-db_name: json_inspect
+db_name: dv_metadata
 coll_name: docs
 max_time_ms: 60000
 ```
@@ -113,7 +113,7 @@ values from the YAML file, which in turn override the defaults:
 | YAML key | Environment variable | Default |
 |---|---|---|
 | `mongo_uri` | `DVAGG_MONGO_URI` | `mongodb://localhost:27017` |
-| `db_name` | `DVAGG_DB_NAME` | `json_inspect` |
+| `db_name` | `DVAGG_DB_NAME` | `dv_metadata` |
 | `coll_name` | `DVAGG_COLL_NAME` | `docs` |
 | `max_time_ms` | `DVAGG_MAX_TIME_MS` | `60000` |
 
@@ -195,7 +195,7 @@ Because the `_id` is unique across collections, counting "once per dataset", the
 Both the facet view (Explore) and the Aggregate tab have a **Show pipeline** button. It shows the MongoDB aggregation pipeline in one of two views, chosen with the selector in the header of the box, and **Copy** puts the shown view on the clipboard:
 
 - **Readable (mongosh)**, the default: a commented script with one numbered stage per block, the repeated logic moved into small helper functions and the filters and columns as named constants. It is about a quarter of the size of the JSON. Paste it into `mongosh`. See [PIPELINE.md](PIPELINE.md) for how it is built and why the pipeline is nested.
-- **JSON (Compass)**: the plain pipeline. In MongoDB Compass, open the collection shown above the pipeline (by default `json_inspect.docs`; with several collections, the first one), go to the **Aggregations** tab, switch to **Text** mode, and paste it. It also works in `mongosh` with `db.docs.aggregate(<pipeline>)`.
+- **JSON (Compass)**: the plain pipeline. In MongoDB Compass, open the collection shown above the pipeline (by default `dv_metadata.docs`; with several collections, the first one), go to the **Aggregations** tab, switch to **Text** mode, and paste it. It also works in `mongosh` with `db.docs.aggregate(<pipeline>)`.
 
 Both views are the same pipeline (the readable script evaluates to exactly the JSON), and it is the one the app runs, not an approximation:
 

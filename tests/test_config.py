@@ -15,6 +15,13 @@ def clear_setting_env(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
+def test_default_database(monkeypatch, tmp_path):
+    clear_setting_env(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+
+    assert Settings().db_name == "dv_metadata"
+
+
 def test_settings_load_yaml_file(monkeypatch, tmp_path):
     clear_setting_env(monkeypatch)
     monkeypatch.chdir(tmp_path)
