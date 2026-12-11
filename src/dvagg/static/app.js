@@ -342,23 +342,31 @@ function exportUrl({ block, field, child }) {
 }
 
 async function showFacet(path) {
-  const rows = [];
   let loaded = 0;
   let max = 1; // highest count overall: the first value of the first page (sorted by count)
-  const title = pathLabel(path);
-  const stats = el("div", { className: "stats" });
+  const title = document.getElementById("explore-title");
+  const stats = document.getElementById("facet-stats");
+  const table = document.getElementById("facet-table");
   const tbody = el("tbody");
-  const more = el("button", { textContent: `Show ${PAGE} more` });
-  const all = el("button", { textContent: "Show all" });
-  const exp = el("a", { className: "btn", textContent: "Export CSV" });
-  const modeSel = el("select", { title: "What to count" },
-    el("option", { value: "datasets", textContent: "count datasets" }),
-    el("option", { value: "occurrences", textContent: "count occurrences" }));
+  const more = document.getElementById("facet-more");
+  const all = document.getElementById("facet-all");
+  const exp = document.getElementById("facet-export");
+  const modeSel = document.getElementById("facet-mode");
+  const msg = document.getElementById("facet-msg");
+  title.textContent = pathLabel(path);
+  more.hidden = all.hidden = modeSel.hidden = exp.hidden = false;
   modeSel.value = mode;
-  const msg = el("div", { className: "error" });
   const pipe = pipelineView("facet", () => api("/api/facet/pipeline", { ...path, mode }));
-  const controls = el("div", { className: "controls" }, more, all, modeSel, exp, pipe.toggle);
-  detail.replaceChildren(el("h2", { textContent: title }), stats, controls, pipe.box, msg, el("table", {}, tbody));
+  pipe.toggle.dataset.dynamic = "true";
+  document.getElementById("explore-controls").replaceChildren(
+    more,
+    all,
+    modeSel,
+    exp,
+    pipe.toggle,
+  );
+  document.getElementById("facet-pipeline").replaceChildren(pipe.box);
+  table.replaceChildren(el("table", {}, tbody));
 
   async function load(limit, trigger = null) {
     const previousStats = stats.textContent;
@@ -404,9 +412,9 @@ async function showFacet(path) {
   }
 
   exp.href = exportUrl(path);
-  modeSel.addEventListener("change", () => { mode = modeSel.value; showFacet(path); });
-  more.addEventListener("click", () => load(PAGE, more));
-  all.addEventListener("click", () => load(10000, all));
+  modeSel.onchange = () => { mode = modeSel.value; showFacet(path); };
+  more.onclick = () => load(PAGE, more);
+  all.onclick = () => load(10000, all);
   await load(PAGE);
 }
 
@@ -718,7 +726,17 @@ function applyCollections() {
   filterButtons.clear();
   selectedNode = null;
   tree.replaceChildren(loading("p"));
-  detail.replaceChildren(el("p", { className: "muted", textContent: "Select a field in the tree to see its values." }));
+  document.getElementById("explore-title").textContent = "Explore";
+  const exploreControls = document.getElementById("explore-controls");
+  exploreControls.querySelectorAll("[data-dynamic]").forEach((node) => node.remove());
+  for (const id of ["facet-more", "facet-all", "facet-mode", "facet-export"]) {
+    document.getElementById(id).hidden = true;
+  }
+  document.getElementById("facet-pipeline").replaceChildren();
+  document.getElementById("facet-msg").textContent = "";
+  document.getElementById("facet-stats").textContent =
+    "Select a field in the tree to see its values.";
+  document.getElementById("facet-table").replaceChildren();
   document.getElementById("total").textContent = "";
   treeLoading = null;
   loadTreeOnce();

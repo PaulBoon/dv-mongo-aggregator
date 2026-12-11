@@ -38,7 +38,22 @@
 <main>
   <nav id="tree" aria-label="Metadata structure"><p class="muted">Loading…</p></nav>
   <section id="explore" aria-label="Explore metadata">
-    <section id="detail" aria-label="Field values"><p class="muted">Select a field in the tree to see its values.</p></section>
+    <section id="detail" aria-label="Field values">
+      <h2 id="explore-title">Explore</h2>
+      <div id="explore-controls" class="controls">
+        <button id="facet-more" hidden>Show 10 more</button>
+        <button id="facet-all" hidden>Show all</button>
+        <select id="facet-mode" title="What to count" hidden>
+          <option value="datasets">count datasets</option>
+          <option value="occurrences">count occurrences</option>
+        </select>
+        <a id="facet-export" class="btn" hidden>Download CSV</a>
+      </div>
+      <div id="facet-pipeline"></div>
+      <div id="facet-msg" class="error"></div>
+      <div id="facet-stats" class="stats">Select a field in the tree to see its values.</div>
+      <div id="facet-table"></div>
+    </section>
   </section>
   <section id="aggregate" hidden>
     <h2>One row per
