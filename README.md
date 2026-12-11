@@ -57,6 +57,8 @@ Verified against the real database (9,578 datasets): block and `language` counts
 
 ## Running
 
+Best for development:
+
 ```bash
 uv sync
 uv run uvicorn dvagg.api:app --reload            # http://127.0.0.1:8000
